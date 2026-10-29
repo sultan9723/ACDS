@@ -271,11 +271,17 @@ class PhishingTestRunService:
         try:
             orchestrator = get_orchestrator_agent()
             pipeline_result = orchestrator.process_email(full_content, email_id)
+            if pipeline_result.get("status") in {"error", "failed"}:
+                raise RuntimeError("Phishing pipeline failed; sample was not completed")
             sample_completed_at = datetime.now(timezone.utc)
             sample_duration_ms = self._duration_ms(sample_started_monotonic)
             detection = pipeline_result.get("pipeline_results", {}).get("detection", {})
             explainability = pipeline_result.get("pipeline_results", {}).get("explainability", {})
             response = pipeline_result.get("pipeline_results", {}).get("response", {})
+            if (not isinstance(detection.get("is_phishing"), bool)
+                    or any(stage.get("status") in {"error", "failed"}
+                           for stage in (detection, explainability, response))):
+                raise RuntimeError("Phishing pipeline returned an invalid or failed assessment")
 
             is_phishing = bool(detection.get("is_phishing", False))
             confidence = self._confidence_percent(detection.get("confidence", 0))

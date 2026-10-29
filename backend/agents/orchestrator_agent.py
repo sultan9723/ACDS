@@ -236,13 +236,17 @@ class OrchestratorAgent:
             if self.detection_agent:
                 detection_result = self.detection_agent.analyze(email_content, email_id)
                 result.pipeline_results['detection'] = detection_result
+                if (not isinstance(detection_result, dict)
+                        or detection_result.get('status') in {'error', 'failed'}
+                        or not isinstance(detection_result.get('is_phishing'), bool)):
+                    raise RuntimeError("Detection did not produce a valid assessment")
                 
                 result.risk_score = detection_result.get('risk_score', 0)
                 result.severity = detection_result.get('severity', 'LOW')
                 
                 actions_taken.append(f"Detection complete: {'PHISHING' if detection_result.get('is_phishing') else 'SAFE'}")
             else:
-                actions_taken.append("Detection agent unavailable - skipped")
+                raise RuntimeError("Detection agent unavailable; email was not assessed")
             
             # ===== Stage 2: Explainability =====
             result.lifecycle_state = self.STATE_ANALYZING
@@ -253,6 +257,8 @@ class OrchestratorAgent:
                     email_content, email_id, detection_result
                 )
                 result.pipeline_results['explainability'] = explain_result
+                if explain_result.get('status') in {'error', 'failed'}:
+                    raise RuntimeError("Explainability failed")
                 actions_taken.append(f"Explainability complete: {len(explain_result.get('evidence', []))} evidence items")
             else:
                 actions_taken.append("Explainability agent unavailable - skipped")
@@ -273,6 +279,8 @@ class OrchestratorAgent:
                     explain_result=result.pipeline_results.get('explainability')
                 )
                 result.pipeline_results['response'] = response_result
+                if response_result.get('status') in {'error', 'failed'}:
+                    raise RuntimeError("Response failed")
                 
                 response_actions = response_result.get('actions_executed', [])
                 actions_taken.extend([f"Response: {a}" for a in response_actions])
@@ -306,6 +314,8 @@ class OrchestratorAgent:
             
         except Exception as e:
             result.status = "error"
+            result.lifecycle_state = "failed"
+            result.actions_taken = actions_taken
             result.error = str(e)
             self.stats['errors'] += 1
             self.logger.error(f"Orchestrator error for {incident_id}: {e}")

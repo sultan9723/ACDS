@@ -25,6 +25,40 @@ def build_phishing_lifecycle_trace(
     actions = normalize_response_actions(response, actions_taken)
     now = _utc_now_iso()
 
+    detection_valid = (
+        isinstance(detection.get("is_phishing"), bool)
+        and detection.get("status") not in {"error", "failed"}
+    )
+    failed = (
+        not detection_valid
+        or pipeline_result.get("status") in {"error", "failed"}
+        or any(stage.get("status") in {"error", "failed"}
+               for stage in (explainability, response))
+    )
+    if failed:
+        return {
+            "state": "failed",
+            "report_status": "generated" if report_id else "not_generated",
+            "actions": actions,
+            "response_summary": "Pipeline incomplete; inspect the failed stage before taking action",
+            "response_details": response.get("response_details", {}),
+            "stages": [
+                {
+                    "state": "detected", "label": "Detection", "agent": "detection",
+                    "status": "completed" if detection_valid else "failed",
+                    "timestamp": pipeline_result.get("timestamp"),
+                    "summary": "Assessment available" if detection_valid else "Email could not be assessed",
+                    "metadata": {},
+                },
+                {
+                    "state": "failed", "label": "Pipeline", "agent": "orchestrator",
+                    "status": "failed", "timestamp": None,
+                    "summary": "Processing failed or returned an incomplete result",
+                    "metadata": {},
+                },
+            ],
+        }
+
     report_status = "generated" if report_id else ("pending" if is_phishing else "not_required")
     lifecycle_state = _resolve_lifecycle_state(
         pipeline_result=pipeline_result,
@@ -43,6 +77,8 @@ def build_phishing_lifecycle_trace(
             "summary": "Email classified as phishing" if is_phishing else "Email classified as safe",
             "metadata": {
                 "is_phishing": is_phishing,
+                "method": ("ml_model" if detection.get("model_used") is True else
+                           "heuristic" if detection.get("model_used") is False else "unknown"),
                 "confidence": detection.get("confidence", pipeline_result.get("confidence")),
                 "risk_score": pipeline_result.get("risk_score", detection.get("risk_score", 0)),
                 "severity": pipeline_result.get("severity", detection.get("severity", "LOW")),
@@ -122,7 +158,10 @@ def normalize_response_actions(
     actions_taken: Optional[List[str]] = None,
 ) -> List[str]:
     response = response or {}
-    actions = response.get("actions_executed") or actions_taken or []
+    # Narrative orchestration messages are not evidence of executed actions.
+    # Keep actions_taken in the signature for existing callers, but trust only
+    # the response agent's explicit execution record.
+    actions = response.get("actions_executed") or []
     return [str(action) for action in actions if action]
 
 

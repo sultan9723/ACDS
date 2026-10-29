@@ -94,6 +94,25 @@ class StubReportGenerator:
         return SimpleNamespace(report_id=f"RPT-{threat_data['threat_id']}")
 
 
+@pytest.mark.parametrize("pipeline_result", [
+    {"status": "error", "error": "Detector unavailable"},
+    {"status": "success", "pipeline_results": {}},
+    {"pipeline_results": {"detection": {"status": "error", "is_phishing": False}}},
+    {"pipeline_results": {"detection": {"is_phishing": True}, "response": {"status": "error"}}},
+])
+def test_failed_pipeline_is_counted_as_failure_not_safe(phishing_test_run_service, monkeypatch, pipeline_result):
+    import services.phishing_test_run_service as service_module
+    monkeypatch.setattr(service_module, "get_orchestrator_agent", lambda: SimpleNamespace(
+        process_email=lambda *args: pipeline_result
+    ))
+    result = phishing_test_run_service.run_test_batch(count=2)
+    assert result["success"] is False
+    assert result["summary"]["failed"] == 2
+    assert result["summary"]["safe_detected"] == 0
+    assert all(item["pipeline_status"] == "failed" for item in result["results"])
+    assert phishing_test_run_service.repository.list_scans(limit=10).records == []
+
+
 @pytest.fixture
 def isolated_repository(tmp_path, monkeypatch):
     store = PhishingLocalStore(str(tmp_path / "phishing_store.json"))

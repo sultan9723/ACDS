@@ -75,6 +75,9 @@ const buildFallbackIncident = (email) => ({
   severity: email?.severity,
   report_id: email?.report_id,
   incident_id: email?.incident_id,
+  lifecycle_trace: email?.lifecycle_trace,
+  lifecycle_state: email?.lifecycle_state,
+  response_summary: email?.response_summary,
   threat_id: email?.threat_id,
   review_id: email?.review_id,
   review_status: email?.review_status,
@@ -211,8 +214,13 @@ const PhishingModule = () => {
         count: sampleCount,
         includeLegitimate: true,
       });
-      const runEmails = (result.results || []).map(normalizeTestRunEmail);
+      const results = result.results || [];
+      const failedSamples = results.filter((item) => !item.success);
+      const runEmails = results.filter((item) => item.success).map(normalizeTestRunEmail);
       setRunResult(result);
+      if (failedSamples.length > 0) {
+        setRunError(`${failedSamples.length} sample(s) failed to complete. Failed samples are not classified as safe. ${failedSamples[0].error || ""}`);
+      }
 
       if (runEmails.length > 0) {
         setEmails((currentEmails) => mergeEmails(runEmails, currentEmails));

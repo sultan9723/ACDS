@@ -15,6 +15,8 @@ const IncidentDetails = ({
       ? providedIncident
       : dashboardData.selectedIncident;
   const incident = selectedIncident?.threat || selectedIncident;
+  const workflow = incident?.lifecycle_trace;
+  const stages = Array.isArray(workflow?.stages) ? workflow.stages : [];
   const actions =
     incident?.actions_taken ||
     incident?.actions ||
@@ -34,10 +36,6 @@ const IncidentDetails = ({
     (Array.isArray(incident?.evidence) && incident.evidence.length > 0
       ? incident.evidence.join(" ")
       : "No detailed explanation is available for this incident.");
-  const isThreat =
-    incident?.prediction === "Phishing" ||
-    String(incident?.type || "").toLowerCase().includes("phishing") ||
-    Boolean(incident?.threat_id || incident?.action_taken);
   const reviewStatus = incident?.review_status || "ready_for_review";
   const analystVerdict = incident?.analyst_verdict;
   const canSubmitReview = Boolean(incident?.scan_id && onReviewSubmit);
@@ -117,6 +115,32 @@ const IncidentDetails = ({
         </div>
 
         {/* Automated Action */}
+        {stages.length > 0 && (
+          <section aria-label="Investigation workflow" className="pt-3 border-t border-slate-800">
+            <h4 className="text-sm font-medium text-slate-200">Investigation workflow</h4>
+            <p className="mt-1 text-xs text-slate-500">
+              Recorded result summary. This view does not stream live agent activity.
+            </p>
+            <ol className="mt-3 space-y-3">
+              {stages.map((stage, index) => (
+                <li key={`${stage.state}-${index}`} className="border-l-2 border-slate-700 pl-3">
+                  <div className="flex justify-between gap-2 text-xs">
+                    <span className="font-medium text-slate-200">{stage.label}</span>
+                    <span className={stage.status === "failed" ? "text-red-300" : "text-slate-400"}>
+                      {String(stage.status || "unknown").replace(/_/g, " ")}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-400">{stage.summary}</p>
+                  {stage.metadata?.method && (
+                    <p className="mt-1 text-xs text-slate-500">
+                      Detection method: {String(stage.metadata.method).replace(/_/g, " ")}
+                    </p>
+                  )}
+                </li>
+              ))}
+            </ol>
+          </section>
+        )}
         <div className="pt-2 border-t border-slate-800">
           <p className="text-slate-500 text-xs mb-2">Automated Action</p>
           <div className="space-y-1 text-xs text-slate-400">
@@ -129,18 +153,10 @@ const IncidentDetails = ({
                 </p>
               ))
             ) : (
-              <p>No automated response action was required.</p>
+              <p>No executed response action is recorded.</p>
             )}
           </div>
         </div>
-
-        {/* Analyst Ticket */}
-        {isThreat && (
-          <div className="text-xs text-slate-400">
-            A <span className="text-emerald-400">ticket</span> logged for{" "}
-            <span className="text-slate-300">SOC analyst</span>
-          </div>
-        )}
 
         {/* Feedback Buttons */}
         <div className="flex gap-2 pt-2">
