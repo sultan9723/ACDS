@@ -1,0 +1,3 @@
+volumes:
+  mongodata:
+    name: acds_demo_mongodata

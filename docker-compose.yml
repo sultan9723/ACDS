@@ -6,8 +6,10 @@ services:
     container_name: acds-backend
     volumes:
       - ./backend:/app
-      - ./models:/app/models
+      # backend/models contains Python schemas; do not hide it with ML artifacts.
+      # The configured ML artifacts already live under backend/ml/models.
       - ./data:/app/data
+      - ./data/demo-reports:/reports
     ports:
       - "8000:8000"
     environment:

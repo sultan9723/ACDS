@@ -1,4 +1,4 @@
-"""
+﻿"""
 Migration v008: Phishing Persistence Indexes
 ============================================
 Adds query indexes for persisted phishing scans, threats, and activity logs.
@@ -12,8 +12,8 @@ class PhishingPersistenceIndexes(Migration):
     description = "Add phishing persistence indexes"
 
     def up(self, db) -> bool:
-        db.email_scans.create_index("scan_id", unique=True, name="email_scan_id_unique")
-        db.email_scans.create_index([("scanned_at", -1)], name="email_scanned_at_desc")
+        # Equivalent index is owned by migration 001.
+        # Equivalent index is owned by migration 001.
         db.email_scans.create_index(
             [("session_id", 1), ("scanned_at", -1)],
             name="email_session_scanned_at",
@@ -27,7 +27,7 @@ class PhishingPersistenceIndexes(Migration):
             name="email_data_source_scanned_at",
         )
 
-        db.threats.create_index("threat_id", unique=True, name="threat_id_unique")
+        # Equivalent index is owned by migration 001.
         db.threats.create_index(
             [("module", 1), ("detected_at", -1)],
             name="threat_module_detected_at",
@@ -103,3 +103,4 @@ class PhishingPersistenceIndexes(Migration):
                 except Exception:
                     pass
         return True
+
