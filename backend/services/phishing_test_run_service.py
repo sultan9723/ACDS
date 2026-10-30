@@ -6,6 +6,7 @@ legacy dashboard demo and the lightweight testing API, this service sends every
 sample through the full phishing pipeline and persists operational artifacts.
 """
 
+import inspect
 import uuid
 import logging
 import threading
@@ -61,12 +62,127 @@ class PhishingTestRunService:
         self._run_lock = threading.Lock()
         self._active_run: Optional[Dict[str, Any]] = None
         self._last_run: Optional[Dict[str, Any]] = None
+        self._worker_thread: Optional[threading.Thread] = None
+        self._queued_run: Optional[Dict[str, Any]] = None
+        self._run_events: Dict[str, List[Dict[str, Any]]] = {}
+        self._event_sequences: Dict[str, int] = {}
+
+    def start_test_batch(self, **kwargs) -> Dict[str, Any]:
+        """Start one bounded background run and return immediately."""
+        if (self._worker_thread and self._worker_thread.is_alive()) or self._active_run or self._run_lock.locked():
+            raise PhishingTestRunBusyError("A phishing test run is already in progress")
+        run_id = kwargs.pop("run_id", None) or f"PHISH-{uuid.uuid4().hex[:8].upper()}"
+        self._queued_run = {
+            "session_id": run_id,
+            "run_id": run_id,
+            "status": "queued",
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "scenario_id": kwargs.get("scenario_id"),
+            "scenario_version": kwargs.get("scenario_version") if kwargs.get("scenario_id") else None,
+        }
+
+        def worker():
+            try:
+                self.run_test_batch(run_id=run_id, **kwargs)
+            except Exception:
+                logger.exception("Background phishing test run failed")
+            finally:
+                self._queued_run = None
+
+        self._worker_thread = threading.Thread(target=worker, name=f"phishing-run-{run_id}", daemon=True)
+        self._worker_thread.start()
+        return {"success": True, "accepted": True, "run_id": run_id, "status": "queued"}
+
+    def get_run_status(self, run_id: Optional[str] = None) -> Dict[str, Any]:
+        status = self.get_operational_status()
+        active_state = status.get("active_run") or {}
+        last_state = status.get("last_run") or {}
+        target = run_id or active_state.get("session_id") or last_state.get("session_id")
+        if not target:
+            return {"run_id": None, "status": "idle", "terminal": True, "events": []}
+        events = self.get_run_events(target)
+        active = active_state if active_state.get("session_id") == target else None
+        last = last_state if last_state.get("session_id") == target else None
+        queued = self._queued_run if self._queued_run and self._queued_run.get("session_id") == target else None
+        if queued and not active and not last:
+            run_status = "queued"
+            terminal = False
+        elif active:
+            run_status = active.get("status", "running")
+            terminal = run_status in {"completed", "failed", "partial_failure", "interrupted"}
+        elif last:
+            run_status = last.get("status", "unknown")
+            terminal = True
+        else:
+            terminal_run = None
+            if self.repository:
+                try:
+                    logs = self.repository.list_activity_logs(limit=1000).records
+                    terminal_run = next((item for item in reversed(logs) if item.get("run_id") == target and item.get("event") in {"phishing_test_run_completed", "phishing_test_run_failed"}), None)
+                except Exception:
+                    terminal_run = None
+            run_status = ("failed" if terminal_run.get("event") == "phishing_test_run_failed" else terminal_run.get("run_status", "completed")) if terminal_run else "interrupted"
+            terminal = True
+        return {
+            "run_id": target,
+            "status": run_status,
+            "terminal": terminal,
+            "active": bool(active),
+            "scenario_id": (active or last or queued or {}).get("scenario_id"),
+            "scenario_version": (active or last or queued or {}).get("scenario_version"),
+            "current_sample_id": (active or {}).get("current_sample_id"),
+            "current_stage": (active or {}).get("current_stage"),
+            "events": events,
+            "summary": (last or {}).get("summary"),
+        }
+
+    def get_run_events(self, run_id: str) -> List[Dict[str, Any]]:
+        events = list(self._run_events.get(run_id, []))
+        if len(events) < 1 and self.repository:
+            try:
+                events = self.repository.list_run_events(run_id, limit=500)
+            except Exception:
+                events = []
+        return sorted(events, key=lambda item: (item.get("sequence", 0), item.get("timestamp", "")))
+
+    def _record_stage_event(
+        self,
+        run_id: str,
+        sample_id: str,
+        event: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        sequence = self._event_sequences.get(run_id, 0) + 1
+        self._event_sequences[run_id] = sequence
+        record = {
+            "event": "phishing_stage_event",
+            "event_id": f"PHE-{uuid.uuid4().hex[:12].upper()}",
+            "run_id": run_id,
+            "session_id": run_id,
+            "sample_id": sample_id,
+            "sequence": sequence,
+            "stage": event.get("stage", "unknown"),
+            "status": event.get("status", "unknown"),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "duration_ms": event.get("duration_ms") if event.get("duration_ms") is not None else (0 if event.get("status") in {"completed", "failed", "skipped"} else None),
+            "execution_mode": event.get("execution_mode"),
+            "summary": str(event.get("summary") or "")[:300],
+        }
+        if event.get("error"):
+            record["error"] = str(event["error"])[:300]
+        self._run_events.setdefault(run_id, []).append(record)
+        self._run_events[run_id] = self._run_events[run_id][-500:]
+        if self.repository:
+            self.repository.save_activity_log(record)
+        return record
 
     def run_test_batch(
         self,
         count: int = 5,
         include_legitimate: bool = True,
         seed: Optional[int] = None,
+        scenario_id: Optional[str] = None,
+        scenario_version: str = "1.0",
+        run_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         if not self._run_lock.acquire(blocking=False):
             raise PhishingTestRunBusyError("A phishing test run is already in progress")
@@ -84,7 +200,7 @@ class PhishingTestRunService:
             self._run_lock.release()
             raise RuntimeError("Phishing dataset loader is not available")
 
-        session_id = f"PHISH-{uuid.uuid4().hex[:8].upper()}"
+        session_id = run_id or f"PHISH-{uuid.uuid4().hex[:8].upper()}"
         started_at = datetime.now(timezone.utc)
         started_monotonic = time.monotonic()
         self._active_run = {
@@ -94,13 +210,21 @@ class PhishingTestRunService:
             "samples_requested": count,
             "include_legitimate": include_legitimate,
             "seed": seed,
+            "scenario_id": scenario_id,
+            "scenario_version": scenario_version if scenario_id else None,
+            "current_sample_id": None,
+            "current_stage": None,
         }
 
         try:
-            dataset_selection = self.dataset_loader.select_samples(
-                count=count,
-                include_legitimate=include_legitimate,
-                seed=seed,
+            dataset_selection = (
+                self.dataset_loader.select_scenario(scenario_id, scenario_version)
+                if scenario_id
+                else self.dataset_loader.select_samples(
+                    count=count,
+                    include_legitimate=include_legitimate,
+                    seed=seed,
+                )
             )
             samples = list(dataset_selection.samples or [])
             dataset_metadata = dataset_selection.metadata or {}
@@ -112,8 +236,13 @@ class PhishingTestRunService:
                 {
                     "samples_selected": len(samples),
                     "dataset_source": dataset_metadata.get("source", DATASET_SOURCE),
+                    "scenario_id": dataset_metadata.get("scenario_id"),
+                    "scenario_version": dataset_metadata.get("scenario_version"),
                 }
             )
+            for sample in samples:
+                sample["_scenario_id"] = dataset_metadata.get("scenario_id")
+                sample["_scenario_version"] = dataset_metadata.get("scenario_version")
 
             self._log_activity(
                 {
@@ -121,6 +250,9 @@ class PhishingTestRunService:
                     "action_type": "test_run_started",
                     "module": "phishing",
                     "session_id": session_id,
+                    "run_id": session_id,
+                    "scenario_id": dataset_metadata.get("scenario_id"),
+                    "scenario_version": dataset_metadata.get("scenario_version"),
                     "run_status": "running",
                     "samples_requested": count,
                     "samples_selected": len(samples),
@@ -133,6 +265,7 @@ class PhishingTestRunService:
 
             sample_total = len(samples)
             for index, sample in enumerate(samples, start=1):
+                self._active_run.update({"current_sample_id": f"{session_id}-{index:03d}", "current_stage": "starting"})
                 results.append(self._process_sample(sample, session_id, index, sample_total))
 
             completed_at = datetime.now(timezone.utc)
@@ -149,8 +282,9 @@ class PhishingTestRunService:
                 "completed_at": completed_at.isoformat(),
                 "duration_ms": duration_ms,
                 "total_scanned": len(results),
+                "samples_requested": len(samples),
                 "phishing_detected": phishing_detected,
-                "safe_detected": len(results) - phishing_detected - failed,
+                "safe_detected": max(0, len(results) - phishing_detected - failed),
                 "failed": failed,
                 "dataset_source": dataset_metadata.get("source", DATASET_SOURCE),
                 "dataset": dataset_metadata,
@@ -165,6 +299,16 @@ class PhishingTestRunService:
                     "threats_stored": sum(1 for item in results if item.get("threat_id")),
                     "reports_generated": sum(1 for item in results if item.get("report_id")),
                 },
+                "run_id": session_id,
+                "scenario_id": dataset_metadata.get("scenario_id"),
+                "scenario_version": dataset_metadata.get("scenario_version"),
+                "counts": {
+                    "completed": len(results) - failed,
+                    "failed": failed,
+                    "flagged": phishing_detected,
+                    "safe": max(0, len(results) - phishing_detected - failed),
+                    "reports": sum(1 for item in results if item.get("report_id")),
+                },
             }
 
             self._log_activity(
@@ -173,6 +317,9 @@ class PhishingTestRunService:
                     "action_type": "test_run_completed",
                     "module": "phishing",
                     "session_id": session_id,
+                    "run_id": session_id,
+                    "scenario_id": dataset_metadata.get("scenario_id"),
+                    "scenario_version": dataset_metadata.get("scenario_version"),
                     "run_status": run_status,
                     "duration_ms": duration_ms,
                     "samples_processed": len(results),
@@ -191,18 +338,25 @@ class PhishingTestRunService:
             response = {
                 "success": run_status != "failed",
                 "session_id": session_id,
+                "run_id": session_id,
+                "scenario_id": dataset_metadata.get("scenario_id"),
+                "scenario_version": dataset_metadata.get("scenario_version"),
                 "status": run_status,
                 "summary": summary,
                 "results": results,
             }
             self._last_run = {
                 "session_id": session_id,
+                "run_id": session_id,
+                "scenario_id": scenario_id,
+                "scenario_version": scenario_version if scenario_id else None,
                 "status": run_status,
                 "started_at": started_at.isoformat(),
                 "completed_at": completed_at.isoformat(),
                 "duration_ms": duration_ms,
                 "samples_processed": len(results),
                 "failed": failed,
+                "summary": summary,
             }
             return response
         except Exception as exc:
@@ -211,6 +365,9 @@ class PhishingTestRunService:
             error_message = self._safe_error_message(exc)
             self._last_run = {
                 "session_id": session_id,
+                "run_id": session_id,
+                "scenario_id": scenario_id,
+                "scenario_version": scenario_version if scenario_id else None,
                 "status": "failed",
                 "started_at": started_at.isoformat(),
                 "completed_at": failed_at.isoformat(),
@@ -228,6 +385,9 @@ class PhishingTestRunService:
                     "duration_ms": duration_ms,
                     "error_type": exc.__class__.__name__,
                     "error": error_message,
+                    "run_id": session_id,
+                    "scenario_id": scenario_id,
+                    "scenario_version": scenario_version if scenario_id else None,
                     "timestamp": failed_at,
                 }
             )
@@ -245,6 +405,11 @@ class PhishingTestRunService:
                 "warnings": ["Phishing dataset loader is not available."],
             }
         return self.dataset_loader.get_dataset_metadata()
+
+    def get_scenario_catalog(self) -> List[Dict[str, Any]]:
+        if self.dataset_loader is None:
+            return []
+        return self.dataset_loader.get_scenario_catalog()
 
     def get_operational_status(self) -> Dict[str, Any]:
         return {
@@ -270,7 +435,39 @@ class PhishingTestRunService:
 
         try:
             orchestrator = get_orchestrator_agent()
-            pipeline_result = orchestrator.process_email(full_content, email_id)
+
+            def stage_event(event):
+                self._active_run.update({
+                    "current_sample_id": email_id,
+                    "current_stage": event.get("stage"),
+                })
+                try:
+                    self._record_stage_event(session_id, email_id, event)
+                except Exception as exc:
+                    logger.warning("Unable to persist phishing stage event: %s", str(exc)[:200])
+
+            process_email = orchestrator.process_email
+            try:
+                process_parameters = inspect.signature(process_email).parameters
+                supports_events = (
+                    "event_callback" in process_parameters
+                    or any(
+                        parameter.kind is inspect.Parameter.VAR_KEYWORD
+                        for parameter in process_parameters.values()
+                    )
+                )
+            except (TypeError, ValueError):
+                supports_events = True
+            if supports_events:
+                pipeline_result = process_email(
+                    full_content,
+                    email_id,
+                    event_callback=stage_event,
+                )
+            else:
+                # Preserve compatibility with existing synchronous clients and
+                # test doubles that implement the original two-argument API.
+                pipeline_result = process_email(full_content, email_id)
             if pipeline_result.get("status") in {"error", "failed"}:
                 raise RuntimeError("Phishing pipeline failed; sample was not completed")
             sample_completed_at = datetime.now(timezone.utc)
@@ -318,6 +515,8 @@ class PhishingTestRunService:
             threat_id = None
             report_id = None
             if is_phishing:
+                report_started = time.monotonic()
+                stage_event({"stage": "report", "status": "started", "summary": "Report generation started"})
                 threat_id = self._store_threat(
                     sample=sample,
                     session_id=session_id,
@@ -333,12 +532,17 @@ class PhishingTestRunService:
                 )
                 report_id = self._generate_report(
                     sample=sample,
+                    session_id=session_id,
                     threat_id=threat_id or pipeline_result.get("incident_id"),
                     pipeline_result=pipeline_result,
                     confidence=confidence,
                     severity=severity,
                     actions_taken=actions_taken,
                 )
+                if report_id:
+                    stage_event({"stage": "report", "status": "completed", "duration_ms": max(0, int((time.monotonic() - report_started) * 1000)), "summary": "Incident report generated"})
+                else:
+                    stage_event({"stage": "report", "status": "failed", "duration_ms": max(0, int((time.monotonic() - report_started) * 1000)), "summary": "Incident report was not generated", "error": "Report generation unavailable"})
                 lifecycle_trace = self._build_lifecycle_trace(
                     pipeline_result=pipeline_result,
                     is_phishing=is_phishing,
@@ -351,6 +555,8 @@ class PhishingTestRunService:
                     report_id,
                     lifecycle_trace=lifecycle_trace,
                 )
+            else:
+                stage_event({"stage": "report", "status": "skipped", "summary": "No report required for a safe email"})
 
             self._write_sample_logs(
                 sample=sample,
@@ -373,6 +579,12 @@ class PhishingTestRunService:
                 "success": True,
                 "pipeline_status": "completed",
                 "sample_id": email_id,
+                "run_id": session_id,
+                "scenario_id": sample.get("_scenario_id"),
+                "scenario_version": sample.get("_scenario_version"),
+                "run_id": session_id,
+                "scenario_id": sample.get("_scenario_id"),
+                "scenario_version": sample.get("_scenario_version"),
                 "sample_index": sample_index,
                 "sample_total": sample_total,
                 "scan_id": scan_id,
@@ -397,6 +609,7 @@ class PhishingTestRunService:
                 "completed_at": sample_completed_at.isoformat(),
                 "duration_ms": sample_duration_ms,
                 "actions_taken": actions_taken,
+                "action_records": response.get("action_records") or response.get("response_actions") or [],
                 "lifecycle_state": lifecycle_trace.get("state"),
                 "lifecycle_trace": lifecycle_trace,
                 "response_summary": lifecycle_trace.get("response_summary"),
@@ -464,6 +677,9 @@ class PhishingTestRunService:
         explainability = pipeline_result.get("pipeline_results", {}).get("explainability", {})
         scan_doc = {
             "scan_id": scan_id,
+            "run_id": session_id,
+            "scenario_id": sample.get("_scenario_id"),
+            "scenario_version": sample.get("_scenario_version"),
             "email_id": email_id,
             "session_id": session_id,
             "sample_index": sample_index,
@@ -490,6 +706,7 @@ class PhishingTestRunService:
             "lifecycle_state": lifecycle_trace.get("state"),
             "lifecycle_trace": lifecycle_trace,
             "response_actions": lifecycle_trace.get("actions", []),
+            "action_records": lifecycle_trace.get("action_records", []),
             "response_summary": lifecycle_trace.get("response_summary"),
             "response_details": lifecycle_trace.get("response_details", {}),
             "report_status": lifecycle_trace.get("report_status"),
@@ -545,8 +762,12 @@ class PhishingTestRunService:
             "evidence": explainability.get("evidence", []),
             "risk_factors": detection.get("risk_factors", []),
             "actions_taken": actions_taken,
+            "run_id": session_id,
+            "scenario_id": sample.get("_scenario_id"),
+            "scenario_version": sample.get("_scenario_version"),
             "action_taken": actions_taken[0] if actions_taken else None,
             "response_actions": lifecycle_trace.get("actions", []),
+            "action_records": lifecycle_trace.get("action_records", []),
             "response_summary": lifecycle_trace.get("response_summary"),
             "response_details": lifecycle_trace.get("response_details", {}),
             "lifecycle_state": lifecycle_trace.get("state"),
@@ -572,6 +793,7 @@ class PhishingTestRunService:
     def _generate_report(
         self,
         sample: Dict[str, Any],
+        session_id: str,
         threat_id: Optional[str],
         pipeline_result: Dict[str, Any],
         confidence: float,
@@ -593,6 +815,9 @@ class PhishingTestRunService:
                     "email_sender": sample.get("sender", "Unknown"),
                     "email_preview": sample.get("content", "")[:500],
                     "status": "resolved" if actions_taken else "active",
+                    "run_id": session_id,
+                    "scenario_id": sample.get("_scenario_id"),
+                    "scenario_version": sample.get("_scenario_version"),
                     "actions_taken": actions_taken,
                 },
                 pipeline_results=pipeline_result.get("pipeline_results", {}),
@@ -651,6 +876,9 @@ class PhishingTestRunService:
                 "action_type": "email_processed",
                 "module": "phishing",
                 "session_id": session_id,
+                "run_id": session_id,
+                "scenario_id": sample.get("_scenario_id"),
+                "scenario_version": sample.get("_scenario_version"),
                 "scan_id": scan_id,
                 "sample_index": sample_index,
                 "sample_total": sample_total,
@@ -683,6 +911,9 @@ class PhishingTestRunService:
                 "action_type": "threat_detected",
                 "module": "phishing",
                 "session_id": session_id,
+                "run_id": session_id,
+                "scenario_id": sample.get("_scenario_id"),
+                "scenario_version": sample.get("_scenario_version"),
                 "scan_id": scan_id,
                 "threat_id": threat_id,
                 "sample_index": sample_index,
@@ -709,10 +940,13 @@ class PhishingTestRunService:
         if actions_taken:
             self._log_activity(
                 {
-                    "event": "threat_resolved",
+                "event": "threat_resolved",
                     "action_type": "threat_resolved",
                     "module": "phishing",
-                    "session_id": session_id,
+                "session_id": session_id,
+                "run_id": session_id,
+                "scenario_id": sample.get("_scenario_id"),
+                "scenario_version": sample.get("_scenario_version"),
                     "scan_id": scan_id,
                     "threat_id": threat_id,
                     "sample_index": sample_index,
@@ -741,10 +975,13 @@ class PhishingTestRunService:
         if report_id:
             self._log_activity(
                 {
-                    "event": "incident_report_generated",
+                "event": "incident_report_generated",
                     "action_type": "report_generated",
                     "module": "phishing",
-                    "session_id": session_id,
+                "session_id": session_id,
+                "run_id": session_id,
+                "scenario_id": sample.get("_scenario_id"),
+                "scenario_version": sample.get("_scenario_version"),
                     "scan_id": scan_id,
                     "threat_id": threat_id,
                     "report_id": report_id,

@@ -133,6 +133,25 @@ FALLBACK_DATASET = {
     ],
 }
 
+SCENARIO_VERSION = "1.0"
+SCENARIO_DEFINITIONS = {
+    "phishing_examples": {
+        "label": "Phishing examples",
+        "description": "Curated demo samples expected to contain phishing signals.",
+        "groups": {"phishing": [0, 1, 2, 3, 4]},
+    },
+    "legitimate_examples": {
+        "label": "Legitimate examples",
+        "description": "Curated demo samples expected to be legitimate mail.",
+        "groups": {"legitimate": [0, 1, 2]},
+    },
+    "mixed_investigation": {
+        "label": "Mixed investigation",
+        "description": "A balanced investigation using curated phishing and legitimate samples.",
+        "groups": {"phishing": [0, 1, 2], "legitimate": [0, 1, 2]},
+    },
+}
+
 
 @dataclass
 class DatasetSelection:
@@ -186,6 +205,54 @@ class PhishingDatasetLoader:
                 "sampling_strategy": "balanced_without_replacement_then_fill",
             }
         )
+        return DatasetSelection(samples=samples, metadata=metadata)
+
+    def get_scenario_catalog(self) -> List[Dict[str, Any]]:
+        records = self._load_records()
+        pools = {
+            label: sorted((record for record in records if record["expected_label"] == label), key=lambda item: item["dataset_record_id"])
+            for label in ("phishing", "legitimate")
+        }
+        catalog = []
+        for scenario_id, definition in SCENARIO_DEFINITIONS.items():
+            selected = []
+            available = True
+            for label, indexes in definition["groups"].items():
+                available = available and all(index < len(pools.get(label, [])) for index in indexes)
+                selected.extend(pools.get(label, [])[index] for index in indexes if index < len(pools.get(label, [])))
+            catalog.append({
+                "scenario_id": scenario_id,
+                "version": SCENARIO_VERSION,
+                "label": definition["label"],
+                "description": definition["description"],
+                "sample_count": len(selected),
+                "available": available,
+                "sample_ids": [record["dataset_record_id"] for record in selected],
+            })
+        return catalog
+
+    def select_scenario(self, scenario_id: str, version: str = SCENARIO_VERSION) -> DatasetSelection:
+        if version != SCENARIO_VERSION:
+            raise ValueError(f"Unsupported phishing scenario version: {version}")
+        catalog_item = next((item for item in self.get_scenario_catalog() if item["scenario_id"] == scenario_id), None)
+        if not catalog_item:
+            raise ValueError(f"Unknown phishing scenario: {scenario_id}")
+        if not catalog_item["available"]:
+            raise ValueError(f"Phishing scenario is unavailable for the loaded dataset: {scenario_id}")
+        records = {record["dataset_record_id"]: record for record in self._load_records()}
+        samples = [deepcopy(records[sample_id]) for sample_id in catalog_item["sample_ids"]]
+        metadata = deepcopy(self._cached_metadata or {})
+        metadata.update({
+            "scenario_id": scenario_id,
+            "scenario_version": version,
+            "scenario_label": catalog_item["label"],
+            "scenario_description": catalog_item["description"],
+            "selected_count": len(samples),
+            "selected_phishing": sum(1 for sample in samples if sample["expected_label"] == "phishing"),
+            "selected_legitimate": sum(1 for sample in samples if sample["expected_label"] == "legitimate"),
+            "sample_ids": catalog_item["sample_ids"],
+            "sampling_strategy": "versioned_fixed_selection",
+        })
         return DatasetSelection(samples=samples, metadata=metadata)
 
     def _load_records(self) -> List[Dict[str, Any]]:

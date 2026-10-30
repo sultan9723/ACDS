@@ -34,6 +34,10 @@ from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List
 from enum import Enum
 from dataclasses import dataclass, asdict, field
+try:
+    from backend.services.response_action_status import action_record
+except ImportError:
+    from services.response_action_status import action_record
 
 try:
     from backend.config.settings import (
@@ -160,6 +164,9 @@ class ResponseAgent:
             'threat_id': threat_data.get('id', 'unknown'),
             'actions_taken': [],
             'actions_pending': [],
+            'action_records': [],
+            'response_actions': [],
+            'actions_logged': [],
             'success': True,
             'auto_response': False,
             'message': '',
@@ -172,6 +179,11 @@ class ResponseAgent:
                 'status': 'completed',
                 'reason': 'Not identified as phishing'
             })
+            response_result['action_records'].append(action_record(
+                ResponseAction.NO_ACTION.value,
+                evidence='Legacy no-action result has no execution evidence.',
+            ))
+            response_result['response_actions'] = response_result['action_records']
             return response_result
         
         confidence = threat_data.get('confidence', 0)
@@ -192,10 +204,15 @@ class ResponseAgent:
         
         for action in actions_to_take:
             action_result = self._execute_action(action, threat_data)
-            if action_result.get('executed', False):
+            response_result['action_records'].append(action_result)
+            if action_result.get('action_status') == 'logged_only':
+                response_result['actions_logged'].append(action_result)
+            elif action_result.get('action_status') == 'executed_locally' or action_result.get('executed', False):
                 response_result['actions_taken'].append(action_result)
-            else:
+            elif action_result.get('action_status') != 'failed':
                 response_result['actions_pending'].append(action_result)
+
+        response_result['response_actions'] = response_result['action_records']
         
         # Generate summary message
         response_result['message'] = self._generate_response_message(
@@ -259,7 +276,11 @@ class ResponseAgent:
             'executed': False,
             'status': 'pending',
             'details': '',
-            'timestamp': datetime.now(timezone.utc).isoformat()
+            'timestamp': datetime.now(timezone.utc).isoformat(),
+            'action_status': 'proposed',
+            'execution_mode': 'local',
+            'outcome': 'not_executed',
+            'evidence': '',
         }
         
         try:
@@ -281,6 +302,9 @@ class ResponseAgent:
         except Exception as e:
             result['status'] = 'error'
             result['details'] = str(e)
+            result['action_status'] = 'failed'
+            result['outcome'] = 'failed'
+            result['evidence'] = 'Response implementation raised an exception.'
             self.logger.error(f"Error executing action {action.value}: {e}")
         
         return result
@@ -303,6 +327,7 @@ class ResponseAgent:
             result['executed'] = True
             result['status'] = 'completed'
             result['details'] = f'File quarantined to {quarantine_path}'
+            result.update(action_status='executed_locally', outcome='succeeded', evidence='Local filesystem move completed.')
             self.stats['quarantined'] += 1
             
             self.logger.info(f"File quarantined: {file_path} -> {quarantine_path}")
@@ -333,11 +358,13 @@ class ResponseAgent:
             result['executed'] = True
             result['status'] = 'completed'
             result['details'] = f'Sender {sender} added to blocklist'
+            result.update(action_status='executed_locally', outcome='succeeded', evidence='Local blocklist persistence completed.')
             self.stats['senders_blocked'] += 1
             self.logger.info(f"Sender blocked: {sender}")
         else:
             result['status'] = 'error'
             result['details'] = 'Failed to save blocklist'
+            result.update(action_status='failed', outcome='failed', evidence='Local blocklist persistence failed.')
         
         return result
     
@@ -357,9 +384,10 @@ class ResponseAgent:
         
         self.logger.warning(f"ADMIN NOTIFICATION: {json.dumps(notification)}")
         
-        result['executed'] = True
+        result['executed'] = False
         result['status'] = 'completed'
-        result['details'] = 'Admin notification sent (logged)'
+        result.update(action_status='logged_only', execution_mode='log_only', outcome='succeeded', evidence='Notification was written to the local application log; no external delivery was performed.')
+        result['details'] = 'Admin notification logged locally; no external delivery was performed.'
         self.stats['notifications_sent'] += 1
         
         return result
@@ -368,9 +396,10 @@ class ResponseAgent:
         """Send notification to affected user."""
         # In production, this would send user notification
         
-        result['executed'] = True
+        result['executed'] = False
         result['status'] = 'completed'
-        result['details'] = 'User notification queued'
+        result.update(action_status='logged_only', execution_mode='log_only', outcome='succeeded', evidence='Notification was recorded locally; no external delivery was performed.')
+        result['details'] = 'User notification logged locally; no external delivery was performed.'
         
         return result
     
@@ -388,6 +417,7 @@ class ResponseAgent:
             result['executed'] = True
             result['status'] = 'completed'
             result['details'] = f'File deleted: {file_path}'
+            result.update(action_status='executed_locally', outcome='succeeded', evidence='Local filesystem deletion completed.')
             self.logger.warning(f"Threat file deleted: {file_path}")
         except Exception as e:
             result['status'] = 'error'

@@ -40,11 +40,10 @@ const LiveTestingPanel = () => {
 
   // Calculate stats from results - with safe access
   const safeResults = Array.isArray(testResults) ? testResults : [];
-  const correctPredictions = safeResults.filter((r) => r && r.correct).length;
-  const accuracy =
-    safeResults.length > 0
-      ? Math.round((correctPredictions / safeResults.length) * 100)
-      : 0;
+  const evaluatedResults = safeResults.filter((result) => typeof result?.correct === "boolean");
+  const accuracy = evaluatedResults.length
+    ? `${Math.round(evaluatedResults.filter((result) => result.correct).length / evaluatedResults.length * 100)}%`
+    : "Unavailable";
 
   return (
     <div className="relative bg-slate-900/70 backdrop-blur-sm border border-slate-800/80 hover:border-emerald-500/30 rounded-xl p-5 sm:p-6 transition-all duration-300 group overflow-hidden">
@@ -155,9 +154,9 @@ const LiveTestingPanel = () => {
           <div className="bg-gradient-to-br from-emerald-900/20 to-slate-800/30 rounded-lg p-4 border border-emerald-500/20 hover:border-emerald-500/40 transition-colors">
             <div className="flex items-center space-x-2 text-emerald-400 mb-1">
               <CheckCircleIcon className="h-4 w-4" />
-              <span className="text-xs uppercase tracking-wider">Accuracy</span>
+              <span className="text-xs uppercase tracking-wider">Current Test Accuracy</span>
             </div>
-            <p className="text-2xl font-bold text-emerald-400">{accuracy}%</p>
+            <p className="text-2xl font-bold text-emerald-400">{accuracy}</p>
           </div>
         </div>
       )}
@@ -204,7 +203,7 @@ const LiveTestingPanel = () => {
                   </p>
                   <p className="text-xs text-slate-500">
                     {Math.round(((result && result.confidence) || 0) * 100)}%
-                    confidence
+                    phishing probability
                   </p>
                 </div>
 

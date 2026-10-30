@@ -8,12 +8,19 @@ Pipeline: Detection → Explainability → Orchestrator → Response
 """
 
 import time
+import logging
 from typing import Optional, List
 from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Depends, Query
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
+try:
+    from api.routes.auth import get_current_user
+except ImportError:
+    from backend.api.routes.auth import get_current_user
 
 # Define request/response models
 class EmailScanRequest(BaseModel):
@@ -30,6 +37,8 @@ class PhishingTestRunRequest(BaseModel):
     count: int = Field(default=5, ge=1, le=50, description="Number of dataset emails to process")
     include_legitimate: bool = Field(default=True, description="Include legitimate emails in the test run")
     seed: Optional[int] = Field(default=None, ge=0, description="Optional seed for reproducible dataset sampling")
+    scenario_id: Optional[str] = Field(default=None, description="Versioned curated demo scenario identifier")
+    scenario_version: str = Field(default="1.0", description="Curated demo scenario version")
 
 class PhishingReviewRequest(BaseModel):
     scan_id: str = Field(..., min_length=1, description="Scan identifier to review")
@@ -136,6 +145,8 @@ def _normalize_scan_email(scan: dict) -> dict:
         "sender": scan.get("email_sender", "Unknown"),
         "subject": scan.get("email_subject", "No subject"),
         "content": scan.get("email_content", "")[:200],
+        "sample_id": scan.get("email_id"),
+        "sample_index": scan.get("sample_index"),
         "prediction": "Phishing" if scan.get("is_phishing") else "Safe",
         "confidence": round(scan.get("confidence", 0) * 100 if scan.get("confidence", 0) <= 1 else scan.get("confidence", 0), 1),
         "severity": scan.get("risk_level", "LOW"),
@@ -159,10 +170,14 @@ def _normalize_scan_email(scan: dict) -> dict:
         "lifecycle_state": scan.get("lifecycle_state"),
         "lifecycle_trace": scan.get("lifecycle_trace"),
         "response_actions": scan.get("response_actions") or scan.get("actions_taken", []),
+        "action_records": scan.get("action_records") or [],
         "response_summary": scan.get("response_summary"),
         "report_status": scan.get("report_status"),
         "scanned_at": _safe_iso(scan.get("scanned_at")),
         "data_source": scan.get("data_source", "manual"),
+        "run_id": scan.get("run_id") or scan.get("session_id"),
+        "scenario_id": scan.get("scenario_id"),
+        "scenario_version": scan.get("scenario_version"),
     }
 
 
@@ -180,6 +195,7 @@ def _normalize_threat(threat: dict) -> dict:
         "module": threat.get("module", "phishing"),
         "action_taken": threat.get("action_taken"),
         "actions": threat.get("response_actions") or threat.get("actions_taken", []),
+        "action_records": threat.get("action_records") or [],
         "expected_label": threat.get("expected_label"),
         "predicted_label": threat.get("predicted_label"),
         "expected_is_phishing": threat.get("expected_is_phishing"),
@@ -198,6 +214,9 @@ def _normalize_threat(threat: dict) -> dict:
         "lifecycle_state": threat.get("lifecycle_state"),
         "lifecycle_trace": threat.get("lifecycle_trace"),
         "response_summary": threat.get("response_summary"),
+        "run_id": threat.get("run_id") or threat.get("session_id"),
+        "scenario_id": threat.get("scenario_id"),
+        "scenario_version": threat.get("scenario_version"),
         "report_status": threat.get("report_status"),
         "report_id": threat.get("report_id"),
     }
@@ -251,6 +270,7 @@ def save_scan_to_database(scan_data: dict) -> Optional[str]:
         "lifecycle_state": lifecycle_trace.get("state"),
         "lifecycle_trace": lifecycle_trace,
         "response_actions": lifecycle_trace.get("actions", []),
+        "action_records": lifecycle_trace.get("action_records", []),
         "response_summary": lifecycle_trace.get("response_summary"),
         "response_details": lifecycle_trace.get("response_details", {}),
         "report_status": lifecycle_trace.get("report_status"),
@@ -296,6 +316,7 @@ def save_threat_to_database(threat_data: dict) -> Optional[str]:
         "actions_taken": threat_data.get("actions_taken", []),
         "action_taken": threat_data.get("action_taken"),
         "response_actions": lifecycle_trace.get("actions", []),
+        "action_records": lifecycle_trace.get("action_records", []),
         "response_summary": lifecycle_trace.get("response_summary"),
         "response_details": lifecycle_trace.get("response_details", {}),
         "lifecycle_state": lifecycle_trace.get("state"),
@@ -443,6 +464,7 @@ async def scan_email(request: EmailScanRequest):
         response = result.get('pipeline_results', {}).get('response', {})
         is_phishing = detection.get('is_phishing', False)
         actions_taken = response.get('actions_executed', []) or []
+        action_records = response.get('action_records') or response.get('response_actions') or []
         lifecycle_trace = _build_lifecycle_trace(result, is_phishing, actions_taken)
         result['lifecycle_state'] = lifecycle_trace.get("state")
         result['lifecycle_trace'] = lifecycle_trace
@@ -461,6 +483,7 @@ async def scan_email(request: EmailScanRequest):
             "evidence": explainability.get('evidence', []),
             "incident_id": result.get('incident_id'),
             "actions_taken": actions_taken,
+            "action_records": action_records,
             "lifecycle_trace": lifecycle_trace,
             "pipeline_result": result,
         }
@@ -483,6 +506,7 @@ async def scan_email(request: EmailScanRequest):
                 "risk_factors": detection.get('risk_factors', []),
                 "action_taken": actions_taken[0] if actions_taken else None,
                 "actions_taken": actions_taken,
+                "action_records": action_records,
                 "incident_id": result.get('incident_id'),
                 "scan_id": scan_id,
                 "pipeline_result": result,
@@ -823,6 +847,8 @@ async def run_phishing_test_batch(request: PhishingTestRunRequest = PhishingTest
             count=request.count,
             include_legitimate=request.include_legitimate,
             seed=request.seed,
+            scenario_id=request.scenario_id,
+            scenario_version=request.scenario_version,
         )
     except PhishingTestRunBusyError as exc:
         status_context = {}
@@ -860,8 +886,34 @@ async def run_phishing_test_batch(request: PhishingTestRunRequest = PhishingTest
         )
 
 
+@router.post("/phishing/test-run/start")
+async def start_phishing_test_batch(
+    request: PhishingTestRunRequest = PhishingTestRunRequest(),
+    current_user: dict = Depends(get_current_user),
+):
+    """Queue one bounded phishing run so status polling remains responsive."""
+    if not get_phishing_test_run_service:
+        return _phishing_error_response(503, "PHISHING_TEST_RUN_SERVICE_UNAVAILABLE", "Phishing test-run service is not available", retryable=True)
+    try:
+        service = get_phishing_test_run_service()
+        return service.start_test_batch(
+            count=request.count,
+            include_legitimate=request.include_legitimate,
+            seed=request.seed,
+            scenario_id=request.scenario_id,
+            scenario_version=request.scenario_version,
+        )
+    except PhishingTestRunBusyError as exc:
+        return _phishing_error_response(409, "PHISHING_TEST_RUN_IN_PROGRESS", str(exc), retryable=True)
+    except ValueError as exc:
+        return _phishing_error_response(400, "PHISHING_TEST_RUN_INVALID_REQUEST", str(exc), retryable=False)
+
+
 @router.get("/phishing/test-run/status")
-async def get_phishing_test_run_status():
+async def get_phishing_test_run_status(
+    run_id: Optional[str] = Query(default=None),
+    current_user: dict = Depends(get_current_user),
+):
     """Return operational state for Email Phishing test runs."""
     if not get_phishing_test_run_service:
         return _phishing_error_response(
@@ -873,18 +925,31 @@ async def get_phishing_test_run_status():
 
     try:
         service = get_phishing_test_run_service()
-        status = await run_in_threadpool(service.get_operational_status)
+        status = await run_in_threadpool(service.get_run_status, run_id)
         return {
             "success": True,
             "status": status,
         }
     except Exception as exc:
+        logger.exception("Phishing test-run status failed", extra={"run_id": run_id})
         return _phishing_error_response(
             500,
             "PHISHING_TEST_RUN_STATUS_FAILED",
-            str(exc) or "Unable to read phishing test-run status",
+            "Unable to read phishing test-run status",
             retryable=True,
         )
+
+
+@router.get("/phishing/test-run/{run_id}/events")
+async def get_phishing_test_run_events(
+    run_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Return the persisted, sanitized stage timeline for one run."""
+    if not get_phishing_test_run_service:
+        raise HTTPException(status_code=503, detail="Phishing test-run service not available")
+    service = get_phishing_test_run_service()
+    return {"success": True, "run_id": run_id, "events": await run_in_threadpool(service.get_run_events, run_id)}
 
 
 @router.get("/phishing/dataset/status")
@@ -896,6 +961,7 @@ async def get_phishing_dataset_status():
     try:
         service = get_phishing_test_run_service()
         metadata = await run_in_threadpool(service.get_dataset_metadata)
+        metadata["scenarios"] = service.get_scenario_catalog()
         return {
             "success": True,
             "dataset": metadata,

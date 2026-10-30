@@ -200,7 +200,12 @@ class OrchestratorAgent:
                 self.logger.error(f"Failed to load response agent: {e}")
         return self._response_agent
     
-    def process_email(self, email_content: str, email_id: Optional[str] = None) -> Dict[str, Any]:
+    def process_email(
+        self,
+        email_content: str,
+        email_id: Optional[str] = None,
+        event_callback=None,
+    ) -> Dict[str, Any]:
         """
         Process an email through the full detection pipeline.
         
@@ -227,8 +232,25 @@ class OrchestratorAgent:
         self.stats['total_incidents'] += 1
         actions_taken = []
         
+        current_stage = None
+
+        def emit(stage, status, started_at, summary="", execution_mode=None, error=None):
+            if event_callback:
+                event_callback({
+                    "stage": stage,
+                    "status": status,
+                    "started_at": started_at,
+                    "duration_ms": max(0, int((time.time() - started_at) * 1000)) if status != "started" else None,
+                    "summary": summary,
+                    "execution_mode": execution_mode,
+                    "error": error,
+                })
+
         try:
             # ===== Stage 1: Detection =====
+            current_stage = "detection"
+            detection_started = time.time()
+            emit(current_stage, "started", detection_started, "Detection started")
             result.lifecycle_state = self.STATE_DETECTED
             actions_taken.append("Initiated detection analysis")
             
@@ -245,11 +267,16 @@ class OrchestratorAgent:
                 result.severity = detection_result.get('severity', 'LOW')
                 
                 actions_taken.append(f"Detection complete: {'PHISHING' if detection_result.get('is_phishing') else 'SAFE'}")
+                emit(current_stage, "completed", detection_started, "Detection assessment completed")
+                current_stage = None
             else:
                 raise RuntimeError("Detection agent unavailable; email was not assessed")
             
             # ===== Stage 2: Explainability =====
             result.lifecycle_state = self.STATE_ANALYZING
+            current_stage = "explainability"
+            explainability_started = time.time()
+            emit(current_stage, "started", explainability_started, "Explainability started")
             actions_taken.append("Started explainability analysis")
             
             if self.explainability_agent:
@@ -260,13 +287,19 @@ class OrchestratorAgent:
                 if explain_result.get('status') in {'error', 'failed'}:
                     raise RuntimeError("Explainability failed")
                 actions_taken.append(f"Explainability complete: {len(explain_result.get('evidence', []))} evidence items")
+                emit(current_stage, "completed", explainability_started, "Explainability artifacts completed")
+                current_stage = None
             else:
                 actions_taken.append("Explainability agent unavailable - skipped")
+                emit(current_stage, "skipped", explainability_started, "Explainability agent unavailable")
             
             # ===== Stage 3: Response =====
             is_phishing = detection_result.get('is_phishing', False) if detection_result else False
             
             if is_phishing and self.response_agent:
+                current_stage = "response"
+                response_started = time.time()
+                emit(current_stage, "started", response_started, "Response started")
                 result.lifecycle_state = self.STATE_RESPONDED
                 actions_taken.append("Initiating response actions")
                 
@@ -284,10 +317,18 @@ class OrchestratorAgent:
                 
                 response_actions = response_result.get('actions_executed', [])
                 actions_taken.extend([f"Response: {a}" for a in response_actions])
+                modes = sorted({item.get("execution_mode") for item in response_result.get("action_records", []) if item.get("execution_mode")})
+                emit(current_stage, "completed", response_started, "Response result recorded", ",".join(modes) or None)
+                current_stage = None
             else:
                 if not is_phishing:
                     actions_taken.append("No response needed - email is safe")
                     result.lifecycle_state = self.STATE_RESOLVED
+                    emit("response", "skipped", time.time(), "No response required for safe email")
+                    current_stage = None
+                else:
+                    emit("response", "skipped", time.time(), "Response agent unavailable")
+                    current_stage = None
             
             # ===== Stage 4: Finalize =====
             if is_phishing:
@@ -313,6 +354,9 @@ class OrchestratorAgent:
             result.actions_taken = actions_taken
             
         except Exception as e:
+            if current_stage:
+                started_at = locals().get(f"{current_stage}_started", time.time())
+                emit(current_stage, "failed", started_at, f"{current_stage.title()} failed", error=str(e)[:300])
             result.status = "error"
             result.lifecycle_state = "failed"
             result.actions_taken = actions_taken

@@ -140,6 +140,10 @@ class IncidentReportGenerator:
                 explainability_result = pipeline_results.get("explainability", {})
                 response_result = pipeline_results.get("response", {})
                 report_result = pipeline_results.get("report", {})
+            response_result = dict(response_result or {})
+            for field in ("run_id", "scenario_id", "scenario_version"):
+                if threat_data.get(field) is not None:
+                    response_result[field] = threat_data[field]
             
             # Extract actions taken
             actions_taken = (
@@ -148,6 +152,7 @@ class IncidentReportGenerator:
                 [threat_data.get("action_taken")] if threat_data.get("action_taken") else
                 ["alert_generated"]
             )
+            action_records = (threat_data.get("action_records") or threat_data.get("response_actions") or response_result.get("action_records") or [])
             
             # Extract threat-specific details based on type
             threat_details = self._extract_threat_details(threat_data, threat_type, detection_result)
@@ -163,6 +168,7 @@ class IncidentReportGenerator:
                 confidence=confidence,
                 status=status,
                 actions_taken=actions_taken,
+                action_records=action_records,
                 threat_details=threat_details,
                 detection_result=detection_result,
                 explainability_result=explainability_result,
@@ -200,6 +206,9 @@ class IncidentReportGenerator:
                 "status": report.status,
                 "detected_at": detected_at
             }
+            for field in ("run_id", "scenario_id", "scenario_version"):
+                if threat_data.get(field) is not None:
+                    report_dict[field] = threat_data[field]
             self._reports_metadata.append(report_dict)
             self._save_metadata()
             
@@ -289,7 +298,8 @@ class IncidentReportGenerator:
         detection_result: Dict,
         explainability_result: Dict,
         response_result: Dict,
-        report_result: Dict
+        report_result: Dict,
+        action_records: Optional[List[Dict[str, Any]]] = None,
     ):
         """Create a professionally structured PDF report file."""
         doc = SimpleDocTemplate(filepath, pagesize=letter, topMargin=0.5*inch, bottomMargin=0.5*inch)
@@ -356,6 +366,11 @@ class IncidentReportGenerator:
             ["Report Generated:", datetime.now(timezone.utc).strftime("%B %d, %Y at %H:%M:%S UTC")],
             ["Status:", status.title()]
         ]
+        if response_result.get("run_id") or response_result.get("scenario_id"):
+            report_info.extend([
+                ["Demo Run ID:", response_result.get("run_id", "N/A")],
+                ["Scenario:", f"{response_result.get('scenario_id', 'N/A')} v{response_result.get('scenario_version', 'N/A')}"],
+            ])
         
         info_table = Table(report_info, colWidths=[1.5*inch, 5*inch])
         info_table.setStyle(TableStyle([
@@ -380,7 +395,10 @@ class IncidentReportGenerator:
         threat_data = [
             ["Threat Type:", threat_type],
             ["Severity Level:", severity.upper()],
-            ["Detection Confidence:", conf_display],
+            [
+                "Phishing Probability:" if threat_type == "Phishing" else "Detection Confidence:",
+                conf_display,
+            ],
         ]
         
         # Add type-specific fields
@@ -497,11 +515,16 @@ class IncidentReportGenerator:
         action_time = response_result.get("timestamp", dt.strftime("%Y-%m-%d %H:%M:%S UTC"))
         
         actions_display = []
-        for action in actions_taken:
-            if action:  # Skip None/empty actions
-                action_name = str(action).replace("_", " ").title()
-                actions_display.append([f"✓ {action_name}", "Completed"])
-        
+        for action in (action_records or actions_taken):
+            if action:
+                if isinstance(action, dict):
+                    action_name = str(action.get("action") or action.get("action_type") or "response action").replace("_", " ").title()
+                    action_status = str(action.get("action_status") or "unknown").replace("_", " ").title()
+                    execution_mode = str(action.get("execution_mode") or "unknown").replace("_", " ").title()
+                    actions_display.append([action_name, f"{action_status} ({execution_mode})"])
+                else:
+                    action_name = str(action).replace("_", " ").title()
+                    actions_display.append([action_name, "Unknown (legacy record)"])
         if actions_display:
             story.append(Paragraph(f"<i>Actions executed at: {action_time}</i>", 
                                  ParagraphStyle('ActionTime', parent=normal_style, fontSize=9, textColor=colors.gray)))

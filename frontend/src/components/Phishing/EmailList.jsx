@@ -65,6 +65,9 @@ const EmailList = ({
             Results Queue
           </p>
           <CardTitle className="mt-1 text-slate-100">Scanned Emails</CardTitle>
+          <p className="mt-1 text-xs text-slate-500">
+            Estimated likelihood that this email is phishing. Lower is safer.
+          </p>
         </div>
         <span className="rounded-full border border-slate-700 bg-slate-950/40 px-3 py-1 text-xs text-slate-400">
           {safeEmails.length} scanned
@@ -94,7 +97,7 @@ const EmailList = ({
                   <th className="px-6 py-3">Sender</th>
                   <th className="px-6 py-3">Subject</th>
                   <th className="px-6 py-3">Severity</th>
-                  <th className="px-6 py-3">Confidence</th>
+                  <th className="px-6 py-3">Phishing probability</th>
                   <th className="px-6 py-3">Prediction</th>
                 </tr>
               </thead>

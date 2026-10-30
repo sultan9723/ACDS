@@ -155,77 +155,52 @@ export const logoutUser = async () => {
 // ==================== DASHBOARD API ====================
 
 export const fetchStats = async () => {
-  if (USE_MOCK) {
-    return new Promise((resolve) => {
-      setTimeout(() => resolve(phishingData.stats), 500);
-    });
-  }
   try {
     const response = await api.get("/dashboard/stats");
     return response.data;
   } catch (error) {
     console.error("Error fetching stats:", error);
-    return phishingData.stats;
+    return null;
   }
 };
 
 export const fetchThreatsOverTime = async () => {
-  if (USE_MOCK) {
-    return new Promise((resolve) => {
-      setTimeout(() => resolve(phishingData.detectionsOverTime), 500);
-    });
-  }
   try {
     const response = await api.get("/dashboard/activity");
-    return response.data.activity || phishingData.detectionsOverTime;
+    return response.data.activity || [];
   } catch (error) {
     console.error("Error fetching threats over time:", error);
-    return phishingData.detectionsOverTime;
+    return [];
   }
 };
 
 export const fetchThreatTypes = async () => {
-  if (USE_MOCK) {
-    return new Promise((resolve) => {
-      setTimeout(() => resolve(phishingData.threatTypes), 500);
-    });
-  }
   try {
     const response = await api.get("/dashboard/stats");
-    return response.data.threat_types || phishingData.threatTypes;
+    return response.data.threat_types || [];
   } catch (error) {
     console.error("Error fetching threat types:", error);
-    return phishingData.threatTypes;
+    return [];
   }
 };
 
 export const fetchAccuracyOverTime = async () => {
-  if (USE_MOCK) {
-    return new Promise((resolve) => {
-      setTimeout(() => resolve(phishingData.accuracyOverTime), 500);
-    });
-  }
   try {
     const response = await api.get("/dashboard/model-status");
-    return response.data.accuracy_history || phishingData.accuracyOverTime;
+    return response.data.accuracy_history || [];
   } catch (error) {
     console.error("Error fetching accuracy:", error);
-    return phishingData.accuracyOverTime;
+    return [];
   }
 };
 
 export const fetchConfusionMatrix = async () => {
-  if (USE_MOCK) {
-    return new Promise((resolve) => {
-      setTimeout(() => resolve(phishingData.confusionMatrix), 500);
-    });
-  }
   try {
     const response = await api.get("/dashboard/model-status");
-    return response.data.confusion_matrix || phishingData.confusionMatrix;
+    return response.data.confusion_matrix || null;
   } catch (error) {
     console.error("Error fetching confusion matrix:", error);
-    return phishingData.confusionMatrix;
+    return null;
   }
 };
 
@@ -235,6 +210,15 @@ export const fetchModelStatus = async () => {
     return response.data;
   } catch (error) {
     console.error("Error fetching model status:", error);
+    return null;
+  }
+};
+
+export const fetchSystemHealth = async () => {
+  try {
+    const response = await api.get("/dashboard/system/health");
+    return response.data.health;
+  } catch {
     return null;
   }
 };
@@ -304,12 +288,15 @@ export const runPhishingTestRun = async ({
   count = 5,
   includeLegitimate = true,
   seed = null,
+  scenarioId = null,
+  scenarioVersion = "1.0",
 } = {}) => {
   try {
     const response = await api.post("/threats/phishing/test-run", {
       count,
       include_legitimate: includeLegitimate,
       ...(seed !== null && seed !== undefined ? { seed } : {}),
+      ...(scenarioId ? { scenario_id: scenarioId, scenario_version: scenarioVersion } : {}),
     }, {
       timeout: 60000,
     });
@@ -317,6 +304,40 @@ export const runPhishingTestRun = async ({
   } catch (error) {
     console.error("Error running phishing test run:", error);
     throw error.response?.data || { message: "Phishing test run failed" };
+  }
+};
+
+export const startPhishingTestRun = async ({
+  count = 5,
+  includeLegitimate = true,
+  seed = null,
+  scenarioId = null,
+  scenarioVersion = "1.0",
+} = {}) => {
+  try {
+    const response = await api.post("/threats/phishing/test-run/start", {
+      count,
+      include_legitimate: includeLegitimate,
+      ...(seed !== null && seed !== undefined ? { seed } : {}),
+      ...(scenarioId ? { scenario_id: scenarioId, scenario_version: scenarioVersion } : {}),
+    });
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Unable to start phishing test run" };
+  }
+};
+
+export const fetchPhishingTestRunStatus = async (runId) => {
+  const response = await api.get("/threats/phishing/test-run/status", { params: runId ? { run_id: runId } : {} });
+  return response.data?.status || {};
+};
+
+export const fetchPhishingScenarioCatalog = async () => {
+  try {
+    const response = await api.get("/threats/phishing/dataset/status");
+    return response.data?.dataset?.scenarios || [];
+  } catch (error) {
+    throw error.response?.data || { message: "Failed to load phishing scenarios" };
   }
 };
 
@@ -484,6 +505,18 @@ export const exportReport = async (reportId, format = "pdf") => {
   }
 };
 
+export const downloadIncidentReport = async (reportId) => {
+  if (!reportId) throw new Error("Report is unavailable");
+  try {
+    const response = await api.get(`/reports/incidents/${reportId}/download`, {
+      responseType: "blob",
+    });
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "PDF download failed" };
+  }
+};
+
 // ==================== LEGACY FUNCTIONS ====================
 
 export const fetchIncidentDetails = async (
@@ -509,11 +542,6 @@ export const fetchIncidentDetails = async (
 };
 
 export const fetchModelLogs = async () => {
-  if (USE_MOCK) {
-    return new Promise((resolve) => {
-      setTimeout(() => resolve(phishingData.modelLogs), 500);
-    });
-  }
   try {
     // First try to get from activity logs
     const activityResponse = await api.get("/dashboard/activity-logs", {
@@ -534,15 +562,9 @@ export const fetchModelLogs = async () => {
             : "N/A",
           type:
             log.is_phishing || log.details?.is_phishing ? "Phishing" : "Safe",
-          decision:
-            log.is_phishing || log.details?.is_phishing
-              ? "True Positive"
-              : "True Negative",
-          action:
-            log.is_phishing || log.details?.is_phishing
-              ? "Quarantine"
-              : "Allowed",
-          modelVersion: "v2.0",
+          decision: log.evaluation_outcome || log.details?.evaluation_outcome || "Unavailable",
+          action: log.action_taken || log.details?.action_taken || "Unavailable",
+          modelVersion: log.model_version || log.details?.model_version || "Unavailable",
           confidence: log.confidence || log.details?.confidence || 0,
           subject: log.subject || log.details?.subject || "N/A",
         }));
@@ -554,9 +576,9 @@ export const fetchModelLogs = async () => {
 
     // Fallback to model-status endpoint
     const response = await api.get("/dashboard/model-status");
-    return response.data.logs || phishingData.modelLogs;
+    return response.data.logs || [];
   } catch (error) {
-    return phishingData.modelLogs;
+    return [];
   }
 };
 

@@ -162,6 +162,19 @@ class PhishingRepository:
             data_source=self._source_label(sources),
         )
 
+    def list_run_events(self, run_id: str, limit: int = 500) -> List[Dict[str, Any]]:
+        """Return persisted stage events for one phishing run."""
+        events = []
+        local_result = self.list_activity_logs(limit=limit, event_type="phishing_stage_event")
+        events.extend(item for item in local_result.records if item.get("run_id") == run_id)
+        collection = self._collection("activity_logs")
+        if collection is not None:
+            try:
+                events.extend(list(collection.find({"event": "phishing_stage_event", "run_id": run_id}).sort("sequence", 1).limit(limit)))
+            except Exception as exc:
+                print(f"PhishingRepository run event read failed: {exc}")
+        return self._dedupe_latest(events, "event_id", "timestamp", limit)
+
     def get_threat(self, threat_id: str) -> Optional[Dict[str, Any]]:
         if get_phishing_local_store is not None:
             try:

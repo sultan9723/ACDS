@@ -126,7 +126,7 @@ During the selected period, the Autonomous Cyber Defense System detected and ana
 
 ### Key Findings
 
-1. **High-Confidence Detections**: {high_confidence} threats were identified with >90% confidence, indicating strong pattern matching with known phishing indicators.
+1. **High phishing-probability detections**: {high_confidence} threats were identified with >90% phishing probability, indicating strong pattern matching with known phishing indicators.
 
 2. **Attack Vectors**: The majority of detected phishing attempts utilized urgency-based social engineering tactics, including fake account suspension notices and prize claims.
 

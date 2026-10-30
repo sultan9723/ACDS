@@ -7,6 +7,7 @@ duplicating orchestration logic in routes and persistence services.
 
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+from .response_action_status import normalize_action_records
 
 
 def build_phishing_lifecycle_trace(
@@ -23,6 +24,7 @@ def build_phishing_lifecycle_trace(
     explainability = pipeline_results.get("explainability", {}) or {}
     response = pipeline_results.get("response", {}) or {}
     actions = normalize_response_actions(response, actions_taken)
+    action_records = normalize_action_records(response.get("action_records") or response.get("response_actions") or actions)
     now = _utc_now_iso()
 
     detection_valid = (
@@ -40,6 +42,7 @@ def build_phishing_lifecycle_trace(
             "state": "failed",
             "report_status": "generated" if report_id else "not_generated",
             "actions": actions,
+            "action_records": action_records,
             "response_summary": "Pipeline incomplete; inspect the failed stage before taking action",
             "response_details": response.get("response_details", {}),
             "stages": [
@@ -110,6 +113,7 @@ def build_phishing_lifecycle_trace(
                 or ("Automated response actions executed" if actions else "Response action pending"),
                 "metadata": {
                     "actions": actions,
+                    "action_records": action_records,
                     "response_details": response.get("response_details", {}),
                     "actions_pending": response.get("actions_pending", []),
                 },
@@ -147,6 +151,7 @@ def build_phishing_lifecycle_trace(
         "state": lifecycle_state,
         "report_status": report_status,
         "actions": actions,
+        "action_records": action_records,
         "response_summary": response.get("recommendation") or _response_summary(actions, is_phishing),
         "response_details": response.get("response_details", {}),
         "stages": stages,

@@ -8,6 +8,7 @@ import {
   ClockIcon,
   CheckCircleIcon,
 } from "@heroicons/react/24/outline";
+import { actionStatusLabel, executionModeLabel } from "../../utils/responseActions";
 
 const ThreatResponseFeed = () => {
   const dashboardData = useDashboard() || {};
@@ -243,7 +244,7 @@ const ThreatResponseFeed = () => {
                   <div className="flex-1 bg-green-500/10 border border-green-500/30 rounded-lg p-4">
                     <div className="flex items-center justify-between mb-2">
                       <span className="text-sm font-semibold text-green-400">
-                        AUTO-RESOLVED
+                        RESPONSE RECORDED
                       </span>
                       <span className="text-xs text-slate-500 flex items-center">
                         <ClockIcon className="h-3 w-3 mr-1" />
@@ -259,13 +260,13 @@ const ThreatResponseFeed = () => {
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-2">
-                      {(item.data.actions || []).map((action, actionIdx) => (
+                      {(item.data.action_records || item.data.response_actions || (item.data.actions || []).map((action) => ({ action, action_status: "unknown", execution_mode: "unknown" }))).map((record, actionIdx) => (
                         <span
                           key={actionIdx}
                           className="flex items-center space-x-1 text-xs px-2 py-1 bg-green-500/20 text-green-400 rounded"
                         >
-                          {getActionIcon(action)}
-                          <span>{action.replace(/_/g, " ")}</span>
+                          {getActionIcon(record.action || record.action_type)}
+                          <span>{String(record.action || record.action_type || "response action").replace(/_/g, " ")} · {actionStatusLabel(record.action_status)} · {executionModeLabel(record.execution_mode)}</span>
                         </span>
                       ))}
                     </div>

@@ -1,13 +1,16 @@
-import React from "react";
+import React, { useState } from "react";
 import { useDashboard } from "../../context/DashboardContext";
+import { downloadIncidentReport } from "../../utils/api";
+import { actionStatusLabel, executionModeLabel, getResponseActionRecords } from "../../utils/responseActions";
 
 const IncidentDetails = ({
   incident: providedIncident,
   emptyTitle = "No incident selected",
-  emptyDescription = "Select a row from Threat Monitoring to review evidence, confidence, automated action, and analyst feedback.",
+  emptyDescription = "Select a row from Threat Monitoring to review evidence, phishing probability, automated action, and analyst feedback.",
   onReviewSubmit,
   reviewLoading = false,
   reviewError = "",
+  stageSummary = {},
 }) => {
   const dashboardData = useDashboard() || {};
   const selectedIncident =
@@ -17,10 +20,8 @@ const IncidentDetails = ({
   const incident = selectedIncident?.threat || selectedIncident;
   const workflow = incident?.lifecycle_trace;
   const stages = Array.isArray(workflow?.stages) ? workflow.stages : [];
-  const actions =
-    incident?.actions_taken ||
-    incident?.actions ||
-    (incident?.action_taken ? [incident.action_taken] : []);
+  const actionRecords = getResponseActionRecords(incident);
+  const [reportError, setReportError] = useState("");
 
   const formatConfidence = (value) => {
     if (value === null || value === undefined || value === "") return "N/A";
@@ -39,6 +40,30 @@ const IncidentDetails = ({
   const reviewStatus = incident?.review_status || "ready_for_review";
   const analystVerdict = incident?.analyst_verdict;
   const canSubmitReview = Boolean(incident?.scan_id && onReviewSubmit);
+  const indicators = incident?.indicators || incident?.features || {};
+  const indicatorEntries = Object.entries(indicators).flatMap(([kind, values]) =>
+    (Array.isArray(values) ? values : [values]).filter(Boolean).map((value) => `${kind}: ${value}`)
+  );
+  const evidence = Array.isArray(incident?.evidence) ? incident.evidence : [];
+  const modelExplanation = incident?.model_explanation;
+
+  const handleReportDownload = async () => {
+    if (!incident?.report_id) return;
+    setReportError("");
+    try {
+      const blob = await downloadIncidentReport(incident.report_id);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `incident-${incident.report_id}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      setReportError(error?.detail || error?.message || "PDF download failed");
+    }
+  };
 
   if (!selectedIncident) {
     return (
@@ -69,31 +94,24 @@ const IncidentDetails = ({
         {/* Details Grid */}
         <div className="space-y-3 text-sm">
           <div className="flex justify-between">
-            <span className="text-slate-500">Date & Time</span>
-            <span className="text-slate-300">
-              {incident?.date || incident?.detected_at || "N/A"}
-            </span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-slate-500">Threat Type</span>
+            <span className="text-slate-500">Prediction</span>
             <span className="text-slate-300">
               {incident?.prediction || incident?.type || "N/A"}
             </span>
           </div>
           <div className="flex justify-between">
-            <span className="text-slate-500">Source</span>
+            <span className="text-slate-500">Sender</span>
             <span className="text-slate-300 text-xs truncate max-w-[150px]">
               {incident?.source || incident?.sender || "Unknown"}
             </span>
           </div>
           <div className="flex justify-between">
-            <span className="text-slate-500">Subject</span>
-            <span className="text-slate-300 text-xs truncate max-w-[150px]">
-              {incident?.subject || "No subject"}
-            </span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-slate-500">Confidence</span>
+            <div>
+              <span className="text-slate-500">Phishing probability</span>
+              <p className="mt-1 text-[11px] text-slate-500">
+                Estimated likelihood that this email is phishing. Lower is safer.
+              </p>
+            </div>
             <span className="text-slate-300">
               {formatConfidence(incident?.confidence)}
             </span>
@@ -106,12 +124,45 @@ const IncidentDetails = ({
           </div>
         </div>
 
+        <div className="rounded-lg border border-slate-800 bg-slate-950/30 p-3">
+          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">Email</p>
+          <p className="mt-2 text-sm font-medium text-slate-200">{incident?.subject || "No subject"}</p>
+          <p className="mt-1 text-xs text-slate-400">From: {incident?.sender || incident?.source || "Unknown"}</p>
+          <pre className="mt-3 max-h-48 overflow-auto whitespace-pre-wrap break-words text-xs leading-5 text-slate-300">
+            {incident?.content || incident?.content_preview || "Email content unavailable for this scan."}
+          </pre>
+        </div>
+
+        <div className="border-t border-slate-800 pt-3">
+          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">Selected sample stages</p>
+          <div className="mt-2 flex flex-wrap gap-2 text-xs">
+            {Object.keys(stageSummary).length > 0 ? Object.entries(stageSummary).map(([stage, status]) => (
+              <span key={stage} className="rounded border border-slate-700 px-2 py-1 text-slate-300">
+                {stage}: {status}
+              </span>
+            )) : <span className="text-slate-500">Stage summary unavailable for this sample.</span>}
+          </div>
+        </div>
+
         {/* Explanation */}
         <div>
-          <p className="text-slate-500 text-xs mb-1">Explanation</p>
+          <p className="text-slate-500 text-xs mb-1">Rule-derived explanation</p>
           <p className="text-slate-400 text-xs leading-relaxed">
             {explanation}
           </p>
+          <p className="mt-1 text-[11px] text-slate-500">Extracted indicators are rule-derived signals, not internal model reasoning.</p>
+          {modelExplanation && (
+            <p className="mt-2 text-xs leading-relaxed text-slate-400"><span className="text-slate-500">Model explanation: </span>{modelExplanation}</p>
+          )}
+        </div>
+
+        <div>
+          <p className="text-slate-500 text-xs mb-1">Supporting indicators</p>
+          {indicatorEntries.length || evidence.length ? (
+            <ul className="space-y-1 text-xs text-slate-400">
+              {[...indicatorEntries, ...evidence].map((item, index) => <li key={`${item}-${index}`}>• {item}</li>)}
+            </ul>
+          ) : <p className="text-xs text-slate-500">No extracted indicators are available.</p>}
         </div>
 
         {/* Automated Action */}
@@ -142,18 +193,20 @@ const IncidentDetails = ({
           </section>
         )}
         <div className="pt-2 border-t border-slate-800">
-          <p className="text-slate-500 text-xs mb-2">Automated Action</p>
+          <p className="text-slate-500 text-xs mb-2">Response outcome</p>
+          <p className="mb-2 text-xs text-slate-400">{incident?.response_summary || "No response outcome is recorded."}</p>
           <div className="space-y-1 text-xs text-slate-400">
-            {actions.length > 0 ? (
-              actions.map((action, index) => (
-                <p key={`${action}-${index}`}>
-                  <span className="text-slate-300">
-                    {String(action).replace(/_/g, " ")}
-                  </span>
-                </p>
+            {actionRecords.length > 0 ? (
+              actionRecords.map((record, index) => (
+                <div key={`${record.action || record.action_type}-${index}`} className="space-y-0.5">
+                  <p><span className="text-slate-300">{String(record.action || record.action_type || "response action").replace(/_/g, " ")}</span></p>
+                  <p>Status: {actionStatusLabel(record.action_status)}</p>
+                  <p>Execution mode: {executionModeLabel(record.execution_mode)}</p>
+                  {record.evidence && <p className="text-slate-500">{record.evidence}</p>}
+                </div>
               ))
             ) : (
-              <p>No executed response action is recorded.</p>
+              <p>No response action evidence is available.</p>
             )}
           </div>
         </div>
@@ -179,6 +232,18 @@ const IncidentDetails = ({
         </div>
         {reviewError && (
           <p className="text-xs text-red-300">{reviewError}</p>
+        )}
+        {incident?.report_id && (
+          <div className="border-t border-slate-800 pt-3">
+            <button
+              type="button"
+              onClick={handleReportDownload}
+              className="w-full rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-2 text-xs font-semibold text-cyan-100 hover:bg-cyan-500/20"
+            >
+              Download matching incident PDF
+            </button>
+            {reportError && <p className="mt-2 text-xs text-red-300">{reportError}</p>}
+          </div>
         )}
 
         {/* Feedback Log */}
