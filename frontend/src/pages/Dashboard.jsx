@@ -31,12 +31,12 @@ const Dashboard = () => {
   const loading = dashboardData?.loading;
 
   const stats = dashboardData?.stats || {
-    phishingDetected: 0,
-    activeThreats: 0,
-    autoResolved: 0,
-    accuracy: 0,
-    totalThreats: 0,
-    resolvedThreats: 0,
+    phishingDetected: null,
+    activeThreats: null,
+    autoResolved: null,
+    accuracy: null,
+    totalThreats: null,
+    resolvedThreats: null,
   };
   const liveThreats = dashboardData?.liveThreats || [];
   const responseActions = dashboardData?.responseActions || [];
@@ -48,13 +48,12 @@ const Dashboard = () => {
     ? responseActions
     : [];
 
-  const activeThreatCount = stats.activeThreats || safeLiveThreats.length;
+  const activeThreatCount = stats.activeThreats ?? "Unavailable";
   const automatedActionCount =
-    stats.autoResolved || stats.resolvedThreats || safeResponseActions.length;
-  const detectionAccuracy =
-    Number(stats.accuracy || 0) > 1
-      ? Math.round(Number(stats.accuracy || 0))
-      : Math.round(Number(stats.accuracy || 0) * 100);
+    stats.autoResolved ?? stats.resolvedThreats ?? "Unavailable";
+  const detectionAccuracy = Number.isFinite(stats.accuracy)
+    ? `${stats.accuracy.toFixed(2)}%`
+    : "Unavailable";
 
   const mostCriticalThreat = useMemo(() => {
     if (safeLiveThreats.length === 0) return null;
@@ -67,18 +66,18 @@ const Dashboard = () => {
 
   const hasCriticalThreat =
     String(mostCriticalThreat?.severity || "").toUpperCase() === "CRITICAL";
-  const posture = activeThreatCount > 0 ? "Attention Required" : "Protected";
-  const postureTone = hasCriticalThreat
+  const telemetryAvailable = dashboardData?.systemHealth?.overall_status === "healthy"
+    && Number.isFinite(stats.activeThreats);
+  const posture = !telemetryAvailable ? "Telemetry Degraded"
+    : activeThreatCount > 0 ? "Attention Required" : "Protected";
+  const postureTone = !telemetryAvailable ? "warning" : hasCriticalThreat
     ? "critical"
     : activeThreatCount > 0
     ? "warning"
     : "safe";
-  const systemHealth =
-    activeThreatCount === 0
-      ? "Healthy"
-      : hasCriticalThreat
-      ? "Critical"
-      : "Monitoring";
+  const healthStatus = dashboardData?.systemHealth?.overall_status;
+  const systemHealth = healthStatus === "healthy" ? "Healthy"
+    : healthStatus === "degraded" ? "Degraded" : "Unavailable";
   const analystNextStep = mostCriticalThreat
     ? `Review ${mostCriticalThreat.module || "threat"} incident ${
         mostCriticalThreat.id || ""
@@ -162,10 +161,10 @@ const Dashboard = () => {
               <p className="mt-2 truncate text-sm font-medium text-slate-100">
                 {mostCriticalThreat?.subject ||
                   mostCriticalThreat?.id ||
-                  "No active incident"}
+                  (telemetryAvailable ? "No active incident" : "Unavailable")}
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                {mostCriticalThreat?.severity || "Safe posture"}
+                {mostCriticalThreat?.severity || (telemetryAvailable ? "Safe posture" : "Telemetry unavailable")}
               </p>
             </div>
             <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
@@ -212,7 +211,7 @@ const Dashboard = () => {
           description={
             activeThreatCount > 0
               ? "Open detections requiring analyst attention"
-              : "No active threats in the live feed"
+              : Number.isFinite(stats.activeThreats) ? "No active threats in persisted records" : "Persisted threat counts unavailable"
           }
           tone={activeThreatCount > 0 ? "critical" : "safe"}
         />
@@ -224,18 +223,18 @@ const Dashboard = () => {
           tone="safe"
         />
         <StatsCard
-          title="Detection Accuracy"
-          value={`${detectionAccuracy}%`}
+          title="Historical Evaluation Accuracy"
+          value={detectionAccuracy}
           icon={<Target className="h-5 w-5" />}
-          description="Current model accuracy from dashboard telemetry"
+          description={`Phishing model metadata; trained ${dashboardData?.modelStatus?.last_trained || "date unavailable"}`}
           tone="info"
         />
         <StatsCard
           title="System Health"
           value={systemHealth}
           icon={<Activity className="h-5 w-5" />}
-          description="Operational posture based on live threat state"
-          tone={systemHealth === "Critical" ? "critical" : systemHealth === "Monitoring" ? "warning" : "safe"}
+          description="Backend database and phishing model readiness"
+          tone={systemHealth === "Healthy" ? "safe" : "warning"}
         />
       </section>
 

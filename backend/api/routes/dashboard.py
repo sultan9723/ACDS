@@ -7,6 +7,9 @@ Uses MongoDB database with local degraded-mode fallbacks.
 
 from datetime import datetime, timezone, timedelta
 from typing import Optional
+import json
+import math
+from pathlib import Path
 from fastapi import APIRouter, Query
 
 # Import database (optional - fallback to local degraded-mode data)
@@ -28,6 +31,81 @@ except ImportError:
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
 
+def _model_readiness():
+    """Query the inference service, never infer readiness from metadata."""
+    try:
+        from ml.phishing_service import get_phishing_service
+        return bool(get_phishing_service().is_model_loaded())
+    except Exception:
+        return False
+
+
+def _read_model_metadata():
+    try:
+        from config.settings import MODEL_INFO_PATH
+        path = Path(MODEL_INFO_PATH)
+        if not path.is_absolute():
+            path = Path(__file__).resolve().parents[2] / path
+        metadata = json.loads(path.read_text(encoding="utf-8"))
+        return metadata if isinstance(metadata, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _model_metrics():
+    metadata = _read_model_metadata()
+    metrics = metadata.get("metrics") or {}
+    matrix = metadata.get("confusion_matrix") or {}
+
+    def percent(key):
+        value = metrics.get(key) if isinstance(metrics, dict) else None
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and 0 <= value <= 1:
+            return value * 100
+        return None
+
+    confusion = {}
+    for short, full in (("tp", "true_positives"), ("fp", "false_positives"),
+                        ("fn", "false_negatives"), ("tn", "true_negatives")):
+        value = matrix.get(full) if isinstance(matrix, dict) else None
+        confusion[short] = value if type(value) is int and value >= 0 else None
+
+    trained_at = metadata.get("trained_at")
+    try:
+        datetime.fromisoformat(trained_at.replace("Z", "+00:00"))
+    except (ValueError, AttributeError, TypeError):
+        trained_at = None
+    predictions = None
+    try:
+        collection = get_collection("email_scans") if USE_DATABASE and get_collection else None
+        if collection is not None:
+            predictions = collection.count_documents({})
+    except Exception:
+        pass
+    loaded = _model_readiness()
+    evaluation = {key: percent(key) for key in ("accuracy", "precision", "recall", "f1_score")}
+    evaluation["auc_roc"] = percent("roc_auc")
+    complete = all(value is not None for value in evaluation.values()) and trained_at is not None and all(value is not None for value in confusion.values())
+    return {
+        "success": True,
+        "status": "healthy" if loaded and complete and predictions is not None else "degraded",
+        "model_loaded": loaded,
+        "version": metadata.get("model_version"),
+        "last_trained": trained_at,
+        "last_updated": trained_at,
+        "metric_scope": "historical_evaluation",
+        "metric_units": "percent",
+        "evaluation_source": "model_metadata" if metadata else "unavailable",
+        "operational_source": "email_scans" if predictions is not None else "unavailable",
+        "total_predictions": predictions,
+        **evaluation,
+        "confusion_matrix": confusion,
+        # Only one historical evaluation is available; do not fabricate a trend.
+        "accuracy_history": ([{"date": trained_at, "accuracy": evaluation["accuracy"]}]
+                             if trained_at and evaluation["accuracy"] is not None else []),
+        "logs": [],
+    }
+
+
 def _normalize_activity_log(log: dict) -> dict:
     module = str(log.get("module") or ("malware" if "malware" in str(log.get("event", "")).lower() else "phishing")).lower()
     event = log.get("event", "unknown")
@@ -39,6 +117,7 @@ def _normalize_activity_log(log: dict) -> dict:
     subject = log.get("email_subject") or log.get("subject") or filename or "No subject"
     source_value = log.get("sender") or filename or "Unknown"
     actions = log.get("actions") or log.get("actions_executed") or ([] if not log.get("action_taken") else [log.get("action_taken")])
+    action_records = log.get("action_records") or log.get("response_actions") or []
     timestamp = log.get("timestamp")
     stable_id = str(
         log.get("_id")
@@ -85,6 +164,8 @@ def _normalize_activity_log(log: dict) -> dict:
         "f1_score": log.get("f1_score"),
         "confusion_matrix": log.get("confusion_matrix"),
         "actions": actions,
+        "action_records": action_records,
+        "response_actions": action_records,
         "action_taken": log.get("action_taken") or (actions[0] if actions else None),
         "details": {
             "module": module,
@@ -150,7 +231,7 @@ def get_db_stats():
         feedback_col = get_collection("feedback")
         alerts_col = get_collection("alerts")
         
-        if threats_col is None:
+        if threats_col is None or scans_col is None:
             return None
         
         total_threats = threats_col.count_documents({})
@@ -246,9 +327,10 @@ def get_repository_phishing_stats():
 
 def _dashboard_stats_response(stats: dict, data_source: str):
     """Format dashboard stats while preserving frontend compatibility."""
+    historical = _model_metrics()
     threat_types = (
         [{"name": "Phishing", "value": stats["total_threats"]}]
-        if stats["total_threats"] > 0
+        if stats["total_threats"] is not None and stats["total_threats"] > 0
         else []
     )
     return {
@@ -259,10 +341,11 @@ def _dashboard_stats_response(stats: dict, data_source: str):
             "active_threats": stats["active_threats"],
             "resolved_today": stats["threats_today"],
             "detection_rate": stats["detection_rate"],
-            "false_positive_rate": 0,
-            "avg_response_time_ms": 0,
+            "false_positive_rate": None,
+            "avg_response_time_ms": None,
             "emails_scanned_today": stats["scans_today"],
-            "model_accuracy": 0,
+            "model_accuracy": historical["accuracy"],
+            "model_accuracy_scope": "historical_evaluation",
             "system_uptime": "N/A",
         },
         "total_threats": stats["total_threats"],
@@ -271,7 +354,7 @@ def _dashboard_stats_response(stats: dict, data_source: str):
         "resolved_today": stats["threats_today"],
         "detection_rate": stats["detection_rate"],
         "emails_scanned_today": stats["scans_today"],
-        "model_accuracy": 0,
+        "model_accuracy": historical["accuracy"],
         "threat_types": threat_types,
         "data_source": data_source,
     }
@@ -290,23 +373,16 @@ async def get_dashboard_stats():
     if db_stats:
         return _dashboard_stats_response(db_stats, "database")
 
-    repository_stats = get_repository_phishing_stats()
-    if repository_stats and (repository_stats["total_scans"] > 0 or repository_stats["total_threats"] > 0):
-        return _dashboard_stats_response(repository_stats, "repository")
-
-    empty_stats = {
-        "total_threats": 0,
-        "active_threats": 0,
-        "resolved_threats": 0,
-        "threats_today": 0,
-        "total_scans": 0,
-        "scans_today": 0,
-        "phishing_detected": 0,
-        "detection_rate": 0,
-        "pending_feedback": 0,
-        "unread_alerts": 0,
-    }
-    return _dashboard_stats_response(empty_stats, "empty")
+    # A bounded repository feed cannot establish a lifetime total. When the
+    # authoritative counters are unavailable, retain the keys with null values.
+    unavailable = dict.fromkeys([
+        "total_threats", "active_threats", "resolved_threats", "threats_today",
+        "total_scans", "scans_today", "phishing_detected", "detection_rate",
+        "pending_feedback", "unread_alerts",
+    ])
+    response = _dashboard_stats_response(unavailable, "unavailable")
+    response["status"] = "degraded"
+    return response
 
 
 # Frontend-compatible routes
@@ -322,38 +398,7 @@ async def get_recent_threats_compat(
 @router.get("/model-status")
 async def get_model_status_compat():
     """Get model status (frontend compatible route)."""
-    perf = await get_model_performance()
-    return {
-        "success": True,
-        "model_loaded": True,
-        "version": "2.0.0",
-        "last_trained": (datetime.now(timezone.utc) - timedelta(days=3)).isoformat(),
-        "accuracy": 97.2,
-        "precision": 96.8,
-        "recall": 98.1,
-        "f1_score": 97.4,
-        "total_predictions": 45892,
-        "confusion_matrix": {
-            "tp": 2341,
-            "fp": 48,
-            "fn": 47,
-            "tn": 43456
-        },
-        "accuracy_history": [
-            {"date": "2025-11-28", "accuracy": 96.5},
-            {"date": "2025-11-29", "accuracy": 96.8},
-            {"date": "2025-11-30", "accuracy": 97.0},
-            {"date": "2025-12-01", "accuracy": 97.1},
-            {"date": "2025-12-02", "accuracy": 97.2},
-            {"date": "2025-12-03", "accuracy": 97.2},
-            {"date": "2025-12-04", "accuracy": 97.2}
-        ],
-        "logs": [
-            {"timestamp": datetime.now(timezone.utc).isoformat(), "event": "Model prediction", "status": "success"},
-            {"timestamp": (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(), "event": "Batch scan completed", "status": "success"},
-            {"timestamp": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(), "event": "Model health check", "status": "success"}
-        ]
-    }
+    return _model_metrics()
 
 
 @router.get("/activity")
@@ -863,21 +908,18 @@ async def get_model_performance():
     """
     Get ML model performance metrics.
     """
+    snapshot = _model_metrics()
+    matrix = snapshot["confusion_matrix"]
     return {
         "success": True,
+        "status": snapshot["status"],
         "performance": {
-            "accuracy": 97.2,
-            "precision": 96.8,
-            "recall": 98.1,
-            "f1_score": 97.4,
-            "auc_roc": 99.1,
-            "total_predictions": 45892,
-            "true_positives": 2341,
-            "false_positives": 48,
-            "true_negatives": 43456,
-            "false_negatives": 47,
-            "last_updated": datetime.now(timezone.utc).isoformat()
-        }
+            **snapshot,
+            "true_positives": matrix["tp"],
+            "false_positives": matrix["fp"],
+            "false_negatives": matrix["fn"],
+            "true_negatives": matrix["tn"],
+        },
     }
 
 
@@ -925,7 +967,8 @@ async def get_system_health():
             "last_error": str(exc),
         }
 
-    overall_status = "healthy" if database_health.get("connected") else "degraded"
+    model_loaded = _model_readiness()
+    overall_status = "healthy" if database_health.get("connected") and model_loaded else "degraded"
 
     return {
         "success": True,
@@ -933,9 +976,9 @@ async def get_system_health():
             "overall_status": overall_status,
             "services": {
                 "api_server": {"status": "healthy"},
-                "ml_model": {"status": "healthy", "loaded": True},
+                "ml_model": {"status": "healthy" if model_loaded else "unavailable", "loaded": model_loaded},
                 "database": database_health,
-                "email_scanner": {"status": "healthy"}
+                "email_scanner": {"status": "ready" if model_loaded else "unavailable"}
             },
             "resources": {
                 "cpu_usage": None,

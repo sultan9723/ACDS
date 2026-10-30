@@ -31,6 +31,8 @@ ALERTS_COLLECTION = "credential_stuffing_alerts"
 RESPONSE_ACTIONS_COLLECTION = "credential_response_actions"
 FEEDBACK_COLLECTION = "credential_analyst_feedback"
 TRAINING_RECORDS_COLLECTION = "credential_training_records"
+DEMO_RUNS_COLLECTION = "credential_demo_runs"
+REPORTS_COLLECTION = "credential_stuffing_reports"
 REPORTS_DIR = Path(__file__).resolve().parents[2] / "reports" / "credential_stuffing"
 
 WINDOW_MINUTES = 5
@@ -44,6 +46,29 @@ MODEL_FEATURE_COLUMNS = [
     "user_agent_variation",
     "country_variation",
 ]
+
+DEMO_SCENARIOS = {
+    "normal-login-activity": {
+        "version": "v1",
+        "label": "Normal login activity",
+        "description": "A small set of ordinary successful and failed logins from one account and one source IP.",
+        "events": [
+            {"username": "demo_user", "ip_address": "192.0.2.10", "success": True, "user_agent": "ACDS Demo Browser", "country": "US", "offset_seconds": 0},
+            {"username": "demo_user", "ip_address": "192.0.2.10", "success": True, "user_agent": "ACDS Demo Browser", "country": "US", "offset_seconds": 20},
+            {"username": "demo_user", "ip_address": "192.0.2.10", "success": False, "user_agent": "ACDS Demo Browser", "country": "US", "offset_seconds": 40},
+            {"username": "demo_user", "ip_address": "192.0.2.10", "success": True, "user_agent": "ACDS Demo Browser", "country": "US", "offset_seconds": 60},
+        ],
+    },
+    "suspicious-multi-account": {
+        "version": "v1",
+        "label": "Suspicious activity across multiple accounts",
+        "description": "Twelve failed login events from one source IP targeting six accounts in a five-minute window.",
+        "events": [
+            {"username": f"demo_user_{index % 6 + 1}", "ip_address": "198.51.100.25", "success": False, "user_agent": f"ACDS Demo Browser {index % 3 + 1}", "country": "US" if index % 2 == 0 else "GB", "offset_seconds": index * 10}
+            for index in range(12)
+        ],
+    },
+}
 
 
 def _resolve_model_path() -> Path:
@@ -177,6 +202,80 @@ class CredentialStuffingService:
             "results": results,
         }
 
+    @staticmethod
+    def list_demo_scenarios() -> List[Dict[str, Any]]:
+        return [
+            {
+                "scenario_id": scenario_id,
+                "version": definition["version"],
+                "label": definition["label"],
+                "description": definition["description"],
+                "event_count": len(definition["events"]),
+            }
+            for scenario_id, definition in DEMO_SCENARIOS.items()
+        ]
+
+    def run_demo_scenario(self, scenario_id: str, scenario_version: str, analyst: str) -> Dict[str, Any]:
+        definition = DEMO_SCENARIOS.get(scenario_id)
+        if not definition or definition["version"] != scenario_version:
+            raise LookupError("Unknown credential-stuffing demo scenario")
+        self._ensure_indexes()
+        run_id = f"CRED-RUN-{uuid.uuid4().hex[:12].upper()}"
+        max_offset = max(item["offset_seconds"] for item in definition["events"])
+        base_time = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(seconds=max_offset)
+        provenance = {"run_id": run_id, "scenario_id": scenario_id, "scenario_version": scenario_version}
+        events = []
+        for index, template in enumerate(definition["events"]):
+            event = {key: value for key, value in template.items() if key != "offset_seconds"}
+            event["timestamp"] = base_time + timedelta(seconds=template["offset_seconds"])
+            event["sample_index"] = index
+            event.update(provenance)
+            events.append(event)
+        analysis = self.analyze_events(events)
+        normalized_events = [self._normalize_event(event) for event in events]
+        timestamps = [event["timestamp"] for event in normalized_events]
+        accounts = sorted({event["username"] for event in normalized_events})
+        source_ips = sorted({event["ip_address"] for event in normalized_events})
+        triggered_rules = sorted({
+            evidence.split(":", 1)[1].strip()
+            for item in analysis["results"]
+            for evidence in item.get("evidence", [])
+            if evidence.startswith("Rule engine:") and "No credential stuffing rule thresholds were met" not in evidence
+        })
+        alert_ids = analysis.get("alert_ids", [])
+        run_doc = {
+            "run_id": run_id,
+            "scenario_id": scenario_id,
+            "scenario_version": scenario_version,
+            "label": definition["label"],
+            "description": definition["description"],
+            "analyst": analyst,
+            "event_count": len(events),
+            "account_count": len(accounts),
+            "source_ips": source_ips,
+            "window_start": min(timestamps),
+            "window_end": max(timestamps),
+            "triggered_rules": triggered_rules,
+            "alert_ids": alert_ids,
+            "selected_alert_id": alert_ids[0] if alert_ids else None,
+            "detection_source": analysis.get("detection_source"),
+            "model_available": analysis.get("model_available"),
+            "created_at": datetime.now(timezone.utc),
+        }
+        self._collection(DEMO_RUNS_COLLECTION).insert_one(run_doc.copy())
+        return {**analysis, "run_id": run_id, "scenario_id": scenario_id, "scenario_version": scenario_version,
+                "selected_alert_id": run_doc["selected_alert_id"], "investigation": self._serialize(run_doc)}
+
+    def get_demo_run(self, run_id: str) -> Dict[str, Any]:
+        self._ensure_indexes()
+        run = self._collection(DEMO_RUNS_COLLECTION).find_one({"run_id": run_id})
+        if not run:
+            raise LookupError(f"Demo run not found: {run_id}")
+        alert = None
+        if run.get("selected_alert_id"):
+            alert = self._collection(ALERTS_COLLECTION).find_one({"alert_id": run["selected_alert_id"]})
+        return {"success": True, "run": self._serialize(run), "alert": self._serialize(alert) if alert else None}
+
     def list_alerts(self, limit: int = 100, severity: Optional[str] = None) -> Dict[str, Any]:
         self._ensure_indexes()
         collection = self._collection(ALERTS_COLLECTION)
@@ -279,6 +378,18 @@ class CredentialStuffingService:
             safe_alert_id = "".join(char if char.isalnum() or char in {"-", "_"} else "_" for char in alert_id)
             report_path = REPORTS_DIR / f"credential_stuffing_report_{safe_alert_id}.pdf"
             self._build_pdf_report(report_path, alert, feedback_doc)
+            report_doc = {
+                "report_id": f"CREP-{alert_id}",
+                "alert_id": alert_id,
+                "run_id": alert.get("run_id"),
+                "scenario_id": alert.get("scenario_id"),
+                "scenario_version": alert.get("scenario_version"),
+                "path": str(report_path),
+                "created_at": datetime.now(timezone.utc),
+            }
+            self._collection(REPORTS_COLLECTION).update_one(
+                {"report_id": report_doc["report_id"]}, {"$set": report_doc}, upsert=True
+            )
             return report_path
         except Exception as e:
             raise RuntimeError(f"Failed to generate credential stuffing PDF report: {e}")
@@ -345,6 +456,9 @@ class CredentialStuffingService:
         self._collection(FEEDBACK_COLLECTION).create_index([("alert_id", 1)])
         self._collection(TRAINING_RECORDS_COLLECTION).create_index([("training_record_id", 1)], unique=True)
         self._collection(TRAINING_RECORDS_COLLECTION).create_index([("alert_id", 1)])
+        self._collection(DEMO_RUNS_COLLECTION).create_index([("run_id", 1)], unique=True)
+        self._collection(DEMO_RUNS_COLLECTION).create_index([("created_at", -1)])
+        self._collection(REPORTS_COLLECTION).create_index([("report_id", 1)], unique=True)
         self.indexes_created = True
 
     def _collection(self, name: str):
@@ -374,6 +488,10 @@ class CredentialStuffingService:
             "country": event.get("country") or "unknown",
             "source": event.get("source", "api"),
             "is_synthetic": bool(event.get("is_synthetic", False)),
+            "run_id": event.get("run_id"),
+            "scenario_id": event.get("scenario_id"),
+            "scenario_version": event.get("scenario_version"),
+            "sample_index": event.get("sample_index"),
         }
 
     def _store_login_event(self, event: Dict[str, Any]) -> str:
@@ -575,6 +693,9 @@ class CredentialStuffingService:
             "model_prediction": result.get("model_prediction"),
             "model_confidence": result.get("model_confidence"),
             "source": source,
+            "run_id": event.get("run_id"),
+            "scenario_id": event.get("scenario_id"),
+            "scenario_version": event.get("scenario_version"),
             "status": "active",
             "feedback": None,
             "created_at": datetime.now(timezone.utc),

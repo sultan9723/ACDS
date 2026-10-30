@@ -14,19 +14,15 @@ const ModelPerformanceMetrics = () => {
   const dashboardData = useDashboard() || {};
   const {
     accuracyOverTimeData = [],
-    confusionMatrixData = { tp: 0, fp: 0, fn: 0, tn: 0 },
+    modelStatus = null,
+    confusionMatrixData = null,
   } = dashboardData;
 
   // Ensure data is safe
   const safeAccuracyData = Array.isArray(accuracyOverTimeData)
     ? accuracyOverTimeData
     : [];
-  const safeConfusionData = confusionMatrixData || {
-    tp: 0,
-    fp: 0,
-    fn: 0,
-    tn: 0,
-  };
+  const safeConfusionData = confusionMatrixData || {};
 
   return (
     <div>
@@ -35,17 +31,22 @@ const ModelPerformanceMetrics = () => {
           Model Analytics
         </p>
         <h2 className="mt-1 text-lg font-semibold text-slate-100">
-          Model Performance
+          Historical Evaluation
         </h2>
+        <p className="text-xs text-slate-400">
+          Phishing model: {modelStatus?.model_loaded === true ? "Loaded" : "Unavailable"}.
+          {" "}Persisted scans: {modelStatus?.total_predictions ?? "Unavailable"}.
+          {" "}Trained: {modelStatus?.last_trained || "Unavailable"}.
+        </p>
       </div>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Accuracy Over Time */}
+        {/* Historical Evaluation Accuracy */}
         <div className="bg-slate-900/70 backdrop-blur-sm border border-slate-800/80 rounded-xl p-4">
           <h3 className="text-sm font-semibold text-slate-300 mb-4">
-            Accuracy Over Time
+            Historical Evaluation Accuracy
           </h3>
           <div className="h-[160px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
+            {safeAccuracyData.length === 0 ? <p className="text-sm text-slate-400">Unavailable</p> : <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={safeAccuracyData}>
                 <defs>
                   <linearGradient
@@ -64,9 +65,9 @@ const ModelPerformanceMetrics = () => {
                   stroke="#1e293b"
                   vertical={false}
                 />
-                <XAxis dataKey="time" hide />
+                <XAxis dataKey="date" />
                 <YAxis
-                  domain={[60, 100]}
+                  domain={[0, 100]}
                   stroke="#475569"
                   tick={{ fill: "#64748b", fontSize: 11 }}
                   tickLine={false}
@@ -82,6 +83,7 @@ const ModelPerformanceMetrics = () => {
                   }}
                 />
                 <Area
+                  dot
                   type="monotone"
                   dataKey="accuracy"
                   stroke="#10b981"
@@ -89,14 +91,14 @@ const ModelPerformanceMetrics = () => {
                   fill="url(#colorAccuracy)"
                 />
               </AreaChart>
-            </ResponsiveContainer>
+            </ResponsiveContainer>}
           </div>
         </div>
 
         {/* Confusion Matrix */}
         <div className="bg-slate-900/70 backdrop-blur-sm border border-slate-800/80 rounded-xl p-4">
           <h3 className="text-sm font-semibold text-slate-300 mb-4">
-            Confusion Matrix
+            Historical Confusion Matrix
           </h3>
           <div className="grid grid-cols-2 gap-4">
             <div className="bg-emerald-500/10 border border-emerald-500/20 p-4 rounded-lg text-center">
@@ -104,7 +106,7 @@ const ModelPerformanceMetrics = () => {
                 TP
               </p>
               <p className="text-2xl font-bold text-emerald-400">
-                {safeConfusionData.tp || 0}
+                {safeConfusionData.tp ?? "Unavailable"}
               </p>
             </div>
             <div className="bg-red-500/10 border border-red-500/20 p-4 rounded-lg text-center">
@@ -112,7 +114,7 @@ const ModelPerformanceMetrics = () => {
                 FP
               </p>
               <p className="text-2xl font-bold text-red-400">
-                {safeConfusionData.fp || 0}
+                {safeConfusionData.fp ?? "Unavailable"}
               </p>
             </div>
             <div className="bg-amber-500/10 border border-amber-500/20 p-4 rounded-lg text-center">
@@ -120,7 +122,7 @@ const ModelPerformanceMetrics = () => {
                 FN
               </p>
               <p className="text-2xl font-bold text-amber-400">
-                {safeConfusionData.fn || 0}
+                {safeConfusionData.fn ?? "Unavailable"}
               </p>
             </div>
             <div className="bg-emerald-500/10 border border-emerald-500/20 p-4 rounded-lg text-center">
@@ -128,7 +130,7 @@ const ModelPerformanceMetrics = () => {
                 TN
               </p>
               <p className="text-2xl font-bold text-emerald-400">
-                {safeConfusionData.tn || 0}
+                {safeConfusionData.tn ?? "Unavailable"}
               </p>
             </div>
           </div>

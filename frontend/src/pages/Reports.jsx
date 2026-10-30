@@ -241,7 +241,7 @@ No threats have been detected during the selected period. The Autonomous Cyber D
 
   const generateAIAnalysis = (threats, stats) => {
     const phishingCount = threats.filter((t) => t.type === "Phishing").length;
-    const highConfidence = threats.filter(
+    const highPhishingProbability = threats.filter(
       (t) => parseFloat(t.confidence) > 90
     ).length;
 
@@ -256,7 +256,7 @@ During the selected period, the Autonomous Cyber Defense System detected and ana
     }%**.
 
 ### Key Findings
-1. **High-Confidence Detections**: ${highConfidence} threats were identified with >90% confidence, indicating strong pattern matching with known phishing indicators.
+1. **High phishing-probability detections**: ${highPhishingProbability} threats were identified with >90% phishing probability, indicating strong pattern matching with known phishing indicators.
 
 2. **Attack Vectors**: The majority of detected phishing attempts utilized urgency-based social engineering tactics, including fake account suspension notices and prize claims.
 
@@ -691,7 +691,7 @@ ${generatedReport.threatBreakdown
               </p>
             </div>
             <div className="bg-[#111111] border border-gray-800 rounded-xl p-4">
-              <p className="text-sm text-gray-400">Average Confidence</p>
+              <p className="text-sm text-gray-400">Average phishing probability</p>
               <p className="text-2xl font-bold text-cyan-400">
                 {incidentReports.length > 0 
                   ? (incidentReports.reduce((acc, r) => acc + (r.confidence || 0), 0) / incidentReports.length).toFixed(1)
@@ -732,7 +732,7 @@ ${generatedReport.threatBreakdown
                       <th className="px-4 py-3 text-left text-sm font-medium text-gray-400">Report ID</th>
                       <th className="px-4 py-3 text-left text-sm font-medium text-gray-400">Threat ID</th>
                       <th className="px-4 py-3 text-left text-sm font-medium text-gray-400">Severity</th>
-                      <th className="px-4 py-3 text-left text-sm font-medium text-gray-400">Confidence</th>
+                      <th className="px-4 py-3 text-left text-sm font-medium text-gray-400">Phishing probability</th>
                       <th className="px-4 py-3 text-left text-sm font-medium text-gray-400">Email Subject</th>
                       <th className="px-4 py-3 text-left text-sm font-medium text-gray-400">Generated At</th>
                       <th className="px-4 py-3 text-left text-sm font-medium text-gray-400">Actions</th>

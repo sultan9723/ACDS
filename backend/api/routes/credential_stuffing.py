@@ -7,14 +7,16 @@ Phase 1 rule-based endpoints for suspicious login behavior.
 from datetime import datetime
 from typing import List, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Depends
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 try:
     from services.credential_stuffing_service import get_credential_stuffing_service
+    from api.routes.auth import get_current_user
 except ImportError:
     from backend.services.credential_stuffing_service import get_credential_stuffing_service
+    from backend.api.routes.auth import get_current_user
 
 
 router = APIRouter(prefix="/credential-stuffing", tags=["Credential Stuffing Detection"])
@@ -46,8 +48,13 @@ class SimulateAttackRequest(BaseModel):
     count: int = Field(default=12, ge=1, le=50)
 
 
+class DemoRunRequest(BaseModel):
+    scenario_id: str = Field(..., min_length=1)
+    scenario_version: str = Field(..., min_length=1)
+
+
 @router.get("/health")
-async def credential_stuffing_health():
+async def credential_stuffing_health(current_user: dict = Depends(get_current_user)):
     """Return module health and storage status."""
     try:
         service = get_credential_stuffing_service()
@@ -57,7 +64,7 @@ async def credential_stuffing_health():
 
 
 @router.post("/login-event")
-async def submit_login_event(request: LoginEventRequest):
+async def submit_login_event(request: LoginEventRequest, current_user: dict = Depends(get_current_user)):
     """Store a login event, analyze recent behavior, and return the detection result."""
     try:
         service = get_credential_stuffing_service()
@@ -67,7 +74,7 @@ async def submit_login_event(request: LoginEventRequest):
 
 
 @router.post("/analyze")
-async def analyze_login_events(request: AnalyzeRequest):
+async def analyze_login_events(request: AnalyzeRequest, current_user: dict = Depends(get_current_user)):
     """Analyze one or more login events with Phase 1 rule-based detection."""
     try:
         service = get_credential_stuffing_service()
@@ -81,6 +88,7 @@ async def analyze_login_events(request: AnalyzeRequest):
 async def list_credential_stuffing_alerts(
     limit: int = Query(100, ge=1, le=500),
     severity: Optional[str] = Query(None, description="Optional severity filter: LOW, MEDIUM, HIGH"),
+    current_user: dict = Depends(get_current_user),
 ):
     """Return stored credential stuffing alerts."""
     try:
@@ -91,14 +99,14 @@ async def list_credential_stuffing_alerts(
 
 
 @router.post("/feedback")
-async def submit_credential_stuffing_feedback(request: FeedbackRequest):
+async def submit_credential_stuffing_feedback(request: FeedbackRequest, current_user: dict = Depends(get_current_user)):
     """Store analyst feedback for a credential stuffing alert."""
     try:
         service = get_credential_stuffing_service()
         return service.submit_feedback(
             alert_id=request.alert_id,
             feedback=request.feedback,
-            analyst=request.analyst,
+            analyst=current_user.get("email") or current_user.get("id") or "authenticated-analyst",
             notes=request.notes,
         )
     except ValueError as e:
@@ -110,7 +118,7 @@ async def submit_credential_stuffing_feedback(request: FeedbackRequest):
 
 
 @router.get("/retraining-data")
-async def get_credential_stuffing_retraining_data(limit: int = Query(500, ge=1, le=2000)):
+async def get_credential_stuffing_retraining_data(limit: int = Query(500, ge=1, le=2000), current_user: dict = Depends(get_current_user)):
     """Return labeled records generated from alerts and analyst feedback."""
     try:
         service = get_credential_stuffing_service()
@@ -120,15 +128,21 @@ async def get_credential_stuffing_retraining_data(limit: int = Query(500, ge=1, 
 
 
 @router.get("/report/{alert_id}")
-async def download_credential_stuffing_report(alert_id: str):
+async def download_credential_stuffing_report(alert_id: str, current_user: dict = Depends(get_current_user)):
     """Generate and download a PDF incident report for a credential stuffing alert."""
     try:
         service = get_credential_stuffing_service()
         report_path = service.generate_alert_pdf_report(alert_id)
+        alert = service._collection("credential_stuffing_alerts").find_one({"alert_id": alert_id})
         return FileResponse(
             path=str(report_path),
             media_type="application/pdf",
             filename=report_path.name,
+            headers={
+                "X-Report-ID": f"CREP-{alert_id}",
+                "X-Alert-ID": alert_id,
+                "X-Run-ID": str((alert or {}).get("run_id") or ""),
+            },
         )
     except LookupError as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -139,7 +153,7 @@ async def download_credential_stuffing_report(alert_id: str):
 
 
 @router.post("/simulate-attack")
-async def simulate_credential_stuffing_attack(request: SimulateAttackRequest = SimulateAttackRequest()):
+async def simulate_credential_stuffing_attack(request: SimulateAttackRequest = SimulateAttackRequest(), current_user: dict = Depends(get_current_user)):
     """
     Generate local synthetic login events for demo/testing only.
 
@@ -152,5 +166,33 @@ async def simulate_credential_stuffing_attack(request: SimulateAttackRequest = S
             username_prefix=request.username_prefix,
             count=request.count,
         )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/demo/scenarios")
+async def list_credential_demo_scenarios(current_user: dict = Depends(get_current_user)):
+    service = get_credential_stuffing_service()
+    return {"success": True, "scenarios": service.list_demo_scenarios()}
+
+
+@router.post("/demo/runs")
+async def run_credential_demo_scenario(request: DemoRunRequest, current_user: dict = Depends(get_current_user)):
+    try:
+        service = get_credential_stuffing_service()
+        analyst = current_user.get("email") or current_user.get("id") or "authenticated-analyst"
+        return service.run_demo_scenario(request.scenario_id, request.scenario_version, analyst)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/demo/runs/{run_id}")
+async def get_credential_demo_run(run_id: str, current_user: dict = Depends(get_current_user)):
+    try:
+        return get_credential_stuffing_service().get_demo_run(run_id)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

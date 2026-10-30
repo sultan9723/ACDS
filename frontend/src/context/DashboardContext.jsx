@@ -10,8 +10,8 @@ import {
   fetchStats,
   fetchThreatsOverTime,
   fetchThreatTypes,
-  fetchAccuracyOverTime,
-  fetchConfusionMatrix,
+  fetchModelStatus,
+  fetchSystemHealth,
   fetchThreats,
   fetchIncidentDetails,
   fetchModelLogs,
@@ -38,14 +38,14 @@ export const useDashboard = () => useContext(DashboardContext);
 export const DashboardProvider = ({ children }) => {
   const { isAuthenticated, isLoading: authLoading } = useAuth();
   const [stats, setStats] = useState({
-    totalEmails: 0,
-    phishingDetected: 0,
-    safeEmails: 0,
-    accuracy: 0,
-    totalThreats: 0,
-    activeThreats: 0,
-    resolvedThreats: 0,
-    autoResolved: 0,
+    totalEmails: null,
+    phishingDetected: null,
+    safeEmails: null,
+    accuracy: null,
+    totalThreats: null,
+    activeThreats: null,
+    resolvedThreats: null,
+    autoResolved: null,
   });
   const [threats, setThreats] = useState([]);
   const [allEmails, setAllEmails] = useState([]);
@@ -54,12 +54,10 @@ export const DashboardProvider = ({ children }) => {
   const [threatsOverTimeData, setThreatsOverTimeData] = useState([]);
   const [threatTypesData, setThreatTypesData] = useState([]);
   const [accuracyOverTimeData, setAccuracyOverTimeData] = useState([]);
-  const [confusionMatrixData, setConfusionMatrixData] = useState({
-    tp: 0,
-    fp: 0,
-    fn: 0,
-    tn: 0,
-  });
+  const [confusionMatrixData, setConfusionMatrixData] = useState(null);
+  const [modelStatus, setModelStatus] = useState(null);
+  const [systemHealth, setSystemHealth] = useState(null);
+  const [currentRunAccuracy, setCurrentRunAccuracy] = useState(null);
   const [loading, setLoading] = useState(true);
 
   // Testing state
@@ -91,8 +89,8 @@ export const DashboardProvider = ({ children }) => {
         logsData,
         totData,
         ttData,
-        aotData,
-        cmData,
+        modelData,
+        healthData,
         activityData,
       ] = await Promise.all([
         fetchStats(),
@@ -101,25 +99,25 @@ export const DashboardProvider = ({ children }) => {
         fetchModelLogs(),
         fetchThreatsOverTime(),
         fetchThreatTypes(),
-        fetchAccuracyOverTime(),
-        fetchConfusionMatrix(),
+        fetchModelStatus(),
+        fetchSystemHealth(),
         fetchActivityLogs(50),
       ]);
 
       // Parse stats from API response
       const apiStats = statsData?.stats || statsData || {};
       setStats({
-        totalEmails: apiStats.emails_scanned_today || apiStats.totalEmails || 0,
+        totalEmails: apiStats.emails_scanned_today ?? apiStats.totalEmails ?? null,
         phishingDetected:
-          apiStats.total_threats || apiStats.phishingDetected || 0,
-        safeEmails: apiStats.safeEmails || 0,
-        accuracy: apiStats.model_accuracy || apiStats.accuracy || 97.2,
-        totalThreats: apiStats.total_threats || 0,
-        activeThreats: apiStats.active_threats || 0,
+          apiStats.total_threats ?? apiStats.phishingDetected ?? null,
+        safeEmails: apiStats.safeEmails ?? null,
+        accuracy: modelData?.accuracy ?? null,
+        totalThreats: apiStats.total_threats ?? null,
+        activeThreats: apiStats.active_threats ?? null,
         resolvedThreats:
-          apiStats.threats_blocked || apiStats.resolvedThreats || 0,
-        autoResolved: apiStats.threats_blocked || 0,
-        detectionRate: apiStats.detection_rate || 0,
+          apiStats.threats_blocked ?? apiStats.resolvedThreats ?? null,
+        autoResolved: apiStats.threats_blocked ?? null,
+        detectionRate: apiStats.detection_rate ?? null,
       });
 
       setThreats(threatsData || []);
@@ -156,8 +154,10 @@ export const DashboardProvider = ({ children }) => {
       setLogs(logsData || []);
       setThreatsOverTimeData(totData || []);
       setThreatTypesData(ttData || []);
-      setAccuracyOverTimeData(aotData || []);
-      setConfusionMatrixData(cmData || { tp: 0, fp: 0, fn: 0, tn: 0 });
+      setModelStatus(modelData);
+      setSystemHealth(healthData);
+      setAccuracyOverTimeData(modelData?.accuracy_history || []);
+      setConfusionMatrixData(modelData?.confusion_matrix ?? null);
 
       // Set activity logs
       const normalizedActivityLogs = activityData?.logs || [];
@@ -224,6 +224,11 @@ export const DashboardProvider = ({ children }) => {
       setResponseActions(combinedResponseActions);
 
     } catch (error) {
+      setModelStatus(null);
+      setSystemHealth(null);
+      setStats((previous) => ({ ...previous, accuracy: null }));
+      setAccuracyOverTimeData([]);
+      setConfusionMatrixData(null);
       console.error("Failed to fetch dashboard data", error);
     }
   }, []);
@@ -384,6 +389,7 @@ export const DashboardProvider = ({ children }) => {
                 module: "phishing",
                 action: responseData.actions_executed?.[0] || "quarantine_email",
                 actions: r.actions_taken || responseData.actions_executed || ["quarantine_email"],
+                action_records: responseData.action_records || responseData.response_actions || [],
                 timestamp: r.timestamp || new Date().toISOString(),
                 status: "completed",
               };
@@ -416,6 +422,7 @@ export const DashboardProvider = ({ children }) => {
                 module: "malware",
                 action: responseData.actions_executed?.[0] || "quarantine_file",
                 actions: r.actions_taken || responseData.actions_executed || ["quarantine_file"],
+                action_records: responseData.action_records || responseData.response_actions || [],
                 timestamp: r.timestamp || new Date().toISOString(),
                 status: "completed",
               };
@@ -438,6 +445,7 @@ export const DashboardProvider = ({ children }) => {
     setLiveThreats([]);
     setResponseActions([]);
     setTestResults([]);
+    setCurrentRunAccuracy(null);
 
     try {
       const result = await runAutomatedTest(count, true);
@@ -454,17 +462,13 @@ export const DashboardProvider = ({ children }) => {
           setResponseActions(session.actions_taken || []);
           setTestLogs(session.logs || []);
 
-          // Update dashboard stats with new data
-          if (session.summary) {
-            setStats((prev) => ({
-              ...prev,
-              phishingDetected:
-                prev.phishingDetected + (session.threats_detected?.length || 0),
-              accuracy: session.summary.accuracy
-                ? Math.round(session.summary.accuracy * 100)
-                : prev.accuracy,
-            }));
-          }
+          // Current-run evaluation must never replace historical model metrics.
+          setCurrentRunAccuracy(
+            Number.isFinite(session.summary?.accuracy)
+              ? session.summary.accuracy * 100
+              : null
+          );
+          await loadData();
 
           // Add detected threats to main threats list
           if (session.threats_detected?.length > 0) {
@@ -493,7 +497,7 @@ export const DashboardProvider = ({ children }) => {
     } finally {
       setTestRunning(false);
     }
-  }, []);
+  }, [loadData]);
 
   // Refresh test logs
   const refreshTestLogs = useCallback(async () => {
@@ -517,6 +521,9 @@ export const DashboardProvider = ({ children }) => {
     threatTypesData,
     accuracyOverTimeData,
     confusionMatrixData,
+    modelStatus,
+    systemHealth,
+    currentRunAccuracy,
     // Testing values
     testRunning,
     currentTestSession,

@@ -12,16 +12,14 @@ npm.cmd run dev
 
 Open `http://127.0.0.1:5173` after the frontend reports ready. The backend is expected at `http://127.0.0.1:8000`.
 
-## Five-minute walkthrough
+## Five-minute two-module walkthrough
 
 1. Sign in with the existing administrator account and its securely stored strong password.
-2. Open **Email Phishing**.
-3. Choose **Mixed investigation**. Confirm the fixed curated demo sample count and description, then start the run.
-4. Wait for the terminal status. The summary should show completed, failed, flagged, safe, and reports counts.
-5. Select a result row. Confirm the selected subject, sender, plain-text sample content, prediction, phishing probability, supporting indicators, response outcome, analyst review, and matching PDF action.
-6. Expand **View execution details** to inspect the run ID, scenario ID, sample ID, stage statuses, event IDs, timestamps, durations, and any safe error summaries.
-7. Submit or inspect analyst review, then download the incident PDF from the selected result. The run ID, scan ID, incident ID, report ID, and review should refer to the selected investigation.
-8. Refresh the page, restore the selected run, and confirm its persisted timeline and terminal summary remain available.
+2. Open **Email Phishing**, choose **Mixed investigation**, confirm the curated sample count, and start the run.
+3. Wait for terminal status, select a result, inspect the phishing probability and evidence, review it, download its matching PDF, then refresh and confirm the run timeline restores.
+4. Open **Credential Stuffing**. Select **Suspicious activity across multiple accounts**, confirm its versioned event count, and run it. The summary should show the run ID, observed failures, accounts, source IPs, triggered rules, and alert.
+5. Select the alert, confirm the evidence and recommendation-only response label, save analyst feedback, and download the matching PDF. Change the scenario selector afterward to confirm the displayed run keeps its original scenario.
+6. Select **Normal login activity** and run it. Confirm the explicit no-alert outcome; observed failures remain events and are not relabeled as an attack.
 
 ## What the demo represents
 
@@ -54,6 +52,20 @@ The demo does not enable destructive actions or external integrations.
 | Browser click-through | **UNVERIFIED** | Browser verification was not performed |
 | Actual backend restart persistence | **UNVERIFIED** | Isolated persisted reload coverage passed; Docker restart could not be run |
 | Isolated interruption handling | **PASS** | Missing terminal record is reported as `interrupted` in the live workflow regression suite |
+
+## Verification categories
+
+### Automated results
+
+The combined backend regression command below passed **44 tests** with 8 warnings, covering authentication, phishing scenarios, live terminal polling, analyst review, PDF generation/reload, credential scenario payloads, credential feedback/PDF, and response labels. Frontend focused tests passed (credential wiring, phishing UI 2/2, dashboard 4/4), and the production build passed.
+
+### User-reported browser checks
+
+No new browser results were supplied for this checkpoint.
+
+### Unverified local behavior
+
+Browser click-through at desktop sizes and Docker-backed API execution remain unverified in this environment. Docker Engine access was previously denied; no Docker or browser acceptance is claimed.
 
 Combined backend command:
 

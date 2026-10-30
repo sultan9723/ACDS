@@ -468,6 +468,43 @@ export const getCredentialStuffingRetrainingData = async (params = {}) => {
 export const getCredentialStuffingReportUrl = (alertId) =>
   `${activeApiUrl}/credential-stuffing/report/${alertId}`;
 
+export const getCredentialStuffingDemoScenarios = async () => {
+  const response = await api.get("/credential-stuffing/demo/scenarios");
+  return response.data;
+};
+
+export const runCredentialStuffingDemo = async (scenarioId, scenarioVersion) => {
+  const response = await api.post("/credential-stuffing/demo/runs", {
+    scenario_id: scenarioId,
+    scenario_version: scenarioVersion,
+  });
+  return response.data;
+};
+
+export const getCredentialStuffingDemoRun = async (runId) => {
+  const response = await api.get(`/credential-stuffing/demo/runs/${encodeURIComponent(runId)}`);
+  return response.data;
+};
+
+export const downloadCredentialStuffingReport = async (alertId) => {
+  const response = await api.get(`/credential-stuffing/report/${encodeURIComponent(alertId)}`, {
+    responseType: "blob",
+  });
+  const blobUrl = URL.createObjectURL(new Blob([response.data], { type: "application/pdf" }));
+  const link = document.createElement("a");
+  link.href = blobUrl;
+  link.download = `credential_stuffing_report_${alertId}.pdf`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(blobUrl);
+  return {
+    reportId: response.headers["x-report-id"],
+    alertId: response.headers["x-alert-id"],
+    runId: response.headers["x-run-id"],
+  };
+};
+
 // ==================== REPORTS API ====================
 
 export const generateReport = async (reportType, options = {}) => {
