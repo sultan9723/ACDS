@@ -7,7 +7,6 @@ import api from "../utils/api";
  */
 const AutomatedTesting = () => {
   const [status, setStatus] = useState(null);
-  const [samples, setSamples] = useState([]);
   const [testResult, setTestResult] = useState(null);
   const [quickScan, setQuickScan] = useState(null);
   const [logs, setLogs] = useState([]);
@@ -15,7 +14,6 @@ const AutomatedTesting = () => {
   const [selectedReport, setSelectedReport] = useState(null);
   const [loading, setLoading] = useState({
     status: false,
-    samples: false,
     test: false,
     quickScan: false,
     logs: false,
@@ -42,19 +40,6 @@ const AutomatedTesting = () => {
       console.error("Error fetching status:", err);
     }
     setLoading((prev) => ({ ...prev, status: false }));
-  };
-
-  const fetchSamples = async (type = "mixed") => {
-    setLoading((prev) => ({ ...prev, samples: true }));
-    try {
-      const response = await api.get(
-        `/testing/samples?sample_type=${type}&count=5`
-      );
-      setSamples(response.data.samples);
-    } catch (err) {
-      console.error("Error fetching samples:", err);
-    }
-    setLoading((prev) => ({ ...prev, samples: false }));
   };
 
   const runQuickScan = async (type = "phishing") => {
@@ -129,7 +114,6 @@ const AutomatedTesting = () => {
         fetchReports();
         setTestResult(null);
         setQuickScan(null);
-        setSamples([]);
       } catch (err) {
         console.error("Error resetting:", err);
       }

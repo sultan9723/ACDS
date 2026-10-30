@@ -245,7 +245,7 @@ const PhishingModule = () => {
     }
   };
 
-  const finishRun = async (runId, status) => {
+  const finishRun = useCallback(async (runId, status) => {
     const result = await loadEmails({ silent: true });
     const runEmails = (result || []).filter((email) => email.run_id === runId);
     if (runEmails.length) {
@@ -254,7 +254,7 @@ const PhishingModule = () => {
     }
     setRunResult({ run_id: runId, status: status.status, summary: status.summary || null, results: [] });
     setRunning(false);
-  };
+  }, [loadEmails, handleEmailSelect]);
 
   const pollRunStatus = useCallback(async (runId) => {
     if (!pollActiveRef.current) return;
@@ -274,7 +274,7 @@ const PhishingModule = () => {
         setRunning(false);
       }
     }
-  }, [loadEmails, handleEmailSelect]);
+  }, [finishRun]);
 
   useEffect(() => {
     pollActiveRef.current = true;

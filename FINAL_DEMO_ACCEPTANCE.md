@@ -1,0 +1,92 @@
+# Final local demo acceptance
+
+Date: 2026-10-30
+Branch: `demo/recruiter-verification`
+Commit at start: `32c0f9a` (`checkpoint phishing and credential demo workflows`)
+
+This is a local demo acceptance record, not a production-readiness decision. No malware was executed and no quarantine, blocking, process termination, deletion, or real enforcement was enabled.
+
+## Scope and changes
+
+Inspection covered source, `requirements.txt`, `pyproject.toml`, frontend/backend manifests and lockfiles, Docker Compose files, `backend/Dockerfile`, and existing handoffs/audits. README files were not read.
+
+Existing uncommitted work includes malware, ransomware, phishing/dashboard, and credential-stuffing demo source/tests, runtime data, reports, and handoff artifacts. This session changed only relevant source/config/documentation:
+
+- Added `frontend/.eslintrc.cjs` using ESLint recommended core, React JSX-runtime, and React Hooks rules.
+- Removed dead imports/state/helpers, fixed the undefined Ransomware action key, stabilized hook dependencies, and replaced one irregular whitespace character. No lint rule was disabled or weakened and application files were not ignored.
+- Added one line-scoped `react-hooks/exhaustive-deps` explanation for the intentional once-on-mount credential refresh.
+- Reconciled the host bcrypt installation to `4.3.0`; Docker files/images were not changed or rebuilt.
+- Updated `FINAL_DEMO_ACCEPTANCE.md` and `DEMO_RUNBOOK.md`.
+
+No reset, push, deployment, discard, runtime-data cleanup, or report cleanup was performed.
+
+## Automated host evidence
+
+Backend command, after bcrypt reconciliation:
+
+```powershell
+$env:PYTHONPATH='backend'; python -m pytest backend/tests/test_malware_demo.py backend/tests/test_ransomware_demo.py backend/tests/ransomware_detection/unit/test_ransomware_detection_module.py backend/tests/ransomware_detection/integration/test_ransomware_workflow.py backend/tests/test_response_action_status.py backend/tests/security/test_auth_hardening.py backend/tests/security/test_demo_admin.py backend/tests/phishing_detection/test_failure_semantics.py backend/tests/phishing_detection/test_phishing_product_workflow.py backend/tests/phishing_detection/test_demo_api_acceptance.py backend/tests/test_phishing_demo_scenarios.py backend/tests/test_phishing_live_workflow.py backend/tests/test_credential_stuffing_demo.py backend/tests/test_dashboard_metrics.py -q
+```
+
+Result: **115 passed, 8 warnings** in 20.12 seconds. Warnings were dependency/model-version warnings, not failures.
+
+Frontend commands from `C:\ACDS\frontend`:
+
+```powershell
+node tests/phishing-investigation-ui.test.cjs
+node tests/credential-stuffing-demo.test.cjs
+node tests/dashboard-metrics.test.cjs
+npm.cmd run lint
+npm.cmd run build
+```
+
+Results:
+
+- Phishing UI: **2 passed**.
+- Credential-stuffing UI wiring: **passed**.
+- Dashboard metrics: **4 passed**.
+- ESLint: **passed with 0 errors and 0 warnings**.
+- Production build: **passed**; existing Browserslist-age and bundle-size warnings remain.
+
+The lint command was not weakened: it remains `eslint . --ext js,jsx --report-unused-disable-directives --max-warnings 0`.
+
+## Dependency evidence
+
+Installed frontend packages were checked with `npm ls --depth=0`; notable versions include ESLint `8.57.1`, React `18.3.1`, Vite `5.4.21`, and Axios `1.13.6`, satisfying the declared ranges.
+
+Host commands:
+
+```powershell
+python -m pip install "bcrypt>=4.0.1,<5.0.0"
+python -c "import bcrypt,fastapi,httpx,starlette; print('bcrypt', bcrypt.__version__); print('fastapi', fastapi.__version__); print('starlette', starlette.__version__); print('httpx', httpx.__version__)"
+python -m pip check
+```
+
+Version output:
+
+- bcrypt `4.3.0` - satisfies `>=4.0.1,<5.0.0`.
+- FastAPI `0.104.1` - satisfies `>=0.104.0`.
+- Starlette `0.27.0` and httpx `0.27.2` - compatible with the current TestClient path; the known httpx `0.28+` incompatibility is not present.
+
+`pip check` remains non-zero because unrelated globally installed packages require conflicting `pydantic`, `anyio`, `uvicorn`, and `starlette` versions (`langchain-core`, `langgraph`, `mcp`, `pydantic-settings`, and `sse-starlette`). No project manifest was weakened to hide those conflicts.
+
+## Docker evidence - not performed
+
+The `docker` executable and Docker Compose `v5.1.4` are installed. Docker Engine access failed with permission denied for `npipe:////./pipe/docker_engine`. Therefore login/protected endpoints, four-module Docker scenarios, runtime persistence, PDF association, feedback, and backend-restart retrieval are **unverified**. No container was started, stopped, rebuilt, or restarted.
+
+## Browser evidence - not performed
+
+Browser-control discovery returned no browser or app surfaces. No click-through was performed, and no browser pass is claimed.
+
+## User-reported evidence - not counted
+
+Existing handoffs contain prior session claims about Docker/browser workflows. They were used for recovery context only and were not counted as fresh acceptance evidence. No new user-reported runtime evidence was supplied.
+
+## Remaining blockers
+
+1. `pip check` remains non-zero due to unrelated global environment conflicts.
+2. Docker Engine access is unavailable, so live protected API, persistence/restart, and PDF checks are pending.
+3. Browser control is unavailable, so click-through and responsive/accessibility interaction checks are pending.
+4. Optional malware, ransomware, and credential-stuffing model artifacts remain unavailable; their demos use explicitly labeled heuristic/rule-based behavior.
+
+The product is **not production-ready** and is not marked as such by this document.

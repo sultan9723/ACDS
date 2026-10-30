@@ -24,10 +24,7 @@ import {
   stopDemoMode,
   runDemoBatch,
   fetchActivityLogs,
-  startMalwareDemoMode,
-  stopMalwareDemoMode,
   runMalwareDemoBatch,
-  clearDashboardFeeds,
 } from "../utils/api";
 import { useAuth } from "./AuthContext";
 
@@ -71,10 +68,10 @@ export const DashboardProvider = ({ children }) => {
 
   // Demo mode state
   const [demoRunning, setDemoRunning] = useState(false);
-  const [demoStats, setDemoStats] = useState(null);
+  const [demoStats] = useState(null);
   const [activityLogs, setActivityLogs] = useState([]);
-  const [malwareDemoRunning, setMalwareDemoRunning] = useState(false);
-  const [malwareDemoStats, setMalwareDemoStats] = useState(null);
+  const [malwareDemoRunning] = useState(false);
+  const [malwareDemoStats] = useState(null);
 
   // Polling interval ref
   const pollingRef = useRef(null);

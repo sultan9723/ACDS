@@ -185,6 +185,7 @@ class RansomwareIncidentReportService:
             or response.get("actions_executed")
             or [item.get("label") for item in result.get("response_recommendations", []) if item.get("label")]
         )
+        response_action_records = response.get("action_records") or result.get("response_action_records") or []
 
         indicators = []
         indicators.extend(result.get("triggered_layers", []) or [])
@@ -226,6 +227,7 @@ class RansomwareIncidentReportService:
             "model_loaded": layer2.get("model_loaded", "N/A"),
             "affected_files": layer3.get("affected_files", "N/A"),
             "response_actions": [str(action) for action in response_actions if action],
+            "response_action_records": response_action_records,
             "response_recommendations": result.get("response_recommendations", []),
             "indicators": list(dict.fromkeys([str(item) for item in indicators if item])),
         }
@@ -379,7 +381,14 @@ class RansomwareIncidentReportService:
         mitre_rows.extend([[item["technique"], item["name"], item["evidence"]] for item in mitre_mapping])
         story.extend([Paragraph("MITRE ATT&CK Mapping", section), self._table(mitre_rows, header=True)])
 
-        response_rows = [[action, "Recorded"] for action in normalized["response_actions"]]
+        response_rows = []
+        for record in normalized.get("response_action_records") or []:
+            response_rows.append([
+                str(record.get("action") or record.get("action_type") or "response action"),
+                f"{str(record.get('action_status') or 'unknown').replace('_', ' ').title()} ({str(record.get('execution_mode') or 'unknown').replace('_', ' ').title()})",
+            ])
+        if not response_rows:
+            response_rows = [[action, "Unknown (legacy record)"] for action in normalized["response_actions"]]
         if not response_rows:
             response_rows = [["No response action recorded", "Pending analyst action"]]
         story.extend([Paragraph("Response Actions", section), self._table(response_rows)])

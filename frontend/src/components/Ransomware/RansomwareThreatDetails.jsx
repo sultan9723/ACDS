@@ -2,6 +2,7 @@ import React from "react";
 import { Card, CardHeader, CardTitle, CardContent } from "../ui/Card";
 import ThreeLayerDetectionVisualization from "./ThreeLayerDetectionVisualization";
 import ResponseActionsPanel from "./ResponseActionsPanel";
+import { actionStatusLabel, executionModeLabel } from "../../utils/responseActions";
 
 const getSeverityColor = (severity) => {
   switch (severity?.toUpperCase()) {
@@ -95,7 +96,7 @@ const RansomwareThreatDetails = ({ threat }) => {
               </p>
             </div>
             <div className="bg-slate-800/50 rounded-lg p-3">
-              <p className="text-xs text-slate-500">Confidence</p>
+              <p className="text-xs text-slate-500">Detector score</p>
               <p className="text-slate-200 font-semibold">
                 {detection.confidence
                   ? `${Math.round(detection.confidence * 100)}%`
@@ -209,19 +210,19 @@ const RansomwareThreatDetails = ({ threat }) => {
         )}
 
         {/* Response Actions */}
-        {response.actions_executed?.length > 0 && (
+        {(response.action_records || response.actions_executed)?.length > 0 && (
           <div>
             <p className="text-xs text-slate-500 uppercase mb-2">
               Response Actions
             </p>
             <div className="space-y-1">
-              {response.actions_executed.map((action) => (
+              {(response.action_records || response.actions_executed.map((action) => ({ action, action_status: "unknown", execution_mode: "unknown" }))).map((record) => (
                 <div
-                  key={action}
+                  key={record.action || record.action_type}
                   className="flex items-center gap-2 text-xs text-emerald-400"
                 >
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-                  {action}
+                  {record.action || record.action_type} · {actionStatusLabel(record.action_status)} · {executionModeLabel(record.execution_mode)}
                 </div>
               ))}
             </div>

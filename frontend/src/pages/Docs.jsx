@@ -14,7 +14,6 @@ import {
   Search,
   Copy,
   Check,
-  ExternalLink,
 } from "lucide-react";
 
 // Abstract decoration component
@@ -697,7 +696,7 @@ docker-compose down`}
               {/* Manual Installation */}
               <div className="bg-slate-900/50 border border-slate-800 rounded-xl p-6">
                 <h2 className="text-xl font-semibold text-white mb-4">
-                  ðŸ› ï¸ Manual Installation
+                  Manual Installation
                 </h2>
                 <p className="text-slate-400 mb-4">
                   For development or custom configurations, set up each

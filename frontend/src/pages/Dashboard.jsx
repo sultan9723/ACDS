@@ -38,12 +38,15 @@ const Dashboard = () => {
     totalThreats: null,
     resolvedThreats: null,
   };
-  const liveThreats = dashboardData?.liveThreats || [];
+  const liveThreats = dashboardData?.liveThreats;
   const responseActions = dashboardData?.responseActions || [];
 
   const refreshData = dashboardData?.refreshData;
 
-  const safeLiveThreats = Array.isArray(liveThreats) ? liveThreats : [];
+  const safeLiveThreats = useMemo(
+    () => (Array.isArray(liveThreats) ? liveThreats : []),
+    [liveThreats]
+  );
   const safeResponseActions = Array.isArray(responseActions)
     ? responseActions
     : [];

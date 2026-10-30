@@ -505,6 +505,21 @@ export const downloadCredentialStuffingReport = async (alertId) => {
   };
 };
 
+export const getRansomwareDemoScenarios = async () =>
+  (await api.get("/ransomware/demo/scenarios")).data;
+
+export const runRansomwareDemo = async (scenarioId, scenarioVersion) =>
+  (await api.post("/ransomware/demo/runs", {
+    scenario_id: scenarioId,
+    scenario_version: scenarioVersion,
+  })).data;
+
+export const getRansomwareDemoRuns = async () =>
+  (await api.get("/ransomware/demo/runs")).data;
+
+export const getRansomwareDemoRun = async (runId) =>
+  (await api.get(`/ransomware/demo/runs/${encodeURIComponent(runId)}`)).data;
+
 // ==================== REPORTS API ====================
 
 export const generateReport = async (reportType, options = {}) => {
@@ -882,6 +897,24 @@ export const getMalwareScans = async (limit = 50) => {
     return { success: false, scans: [] };
   }
 };
+
+export const getMalwareDemoScenarios = async () =>
+  (await api.get("/malware/demo/scenarios")).data;
+
+export const runMalwareDemo = async (scenarioId, scenarioVersion) =>
+  (await api.post("/malware/demo/runs", { scenario_id: scenarioId, scenario_version: scenarioVersion })).data;
+
+export const getMalwareDemoRuns = async () =>
+  (await api.get("/malware/demo/runs")).data;
+
+export const getMalwareDemoRun = async (runId) =>
+  (await api.get(`/malware/demo/runs/${encodeURIComponent(runId)}`)).data;
+
+export const generateMalwareDemoReport = async (runId) =>
+  (await api.post(`/malware/demo/runs/${encodeURIComponent(runId)}/report`)).data;
+
+export const downloadMalwareDemoReport = async (reportId) =>
+  (await api.get(`/malware/demo/reports/${encodeURIComponent(reportId)}/download`, { responseType: "blob" })).data;
 
 export const scanMalwareFile = async (fileData) => {
   try {

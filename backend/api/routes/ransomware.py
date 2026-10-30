@@ -12,7 +12,7 @@ import random
 from typing import Any, Dict, Optional, List
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -87,6 +87,11 @@ class RansomwareReportRequest(BaseModel):
     requested_by: Optional[str] = Field("soc-console", description="SOC user or automation identity")
 
 
+class RansomwareDemoRunRequest(BaseModel):
+    scenario_id: str = Field(..., min_length=1)
+    scenario_version: str = Field(..., min_length=1)
+
+
 # =============================================================================
 # Import Services — Orchestrator-based architecture
 # =============================================================================
@@ -106,6 +111,8 @@ try:
     from services.ransomware_incident_report_service import (
         get_ransomware_incident_report_service,
     )
+    from services.ransomware_demo_service import RansomwareDemoService
+    from api.routes.auth import get_current_user
 except ImportError:
     try:
         from backend.ml.ransomware_service import get_ransomware_service
@@ -122,6 +129,8 @@ except ImportError:
         from backend.services.ransomware_incident_report_service import (
             get_ransomware_incident_report_service,
         )
+        from backend.services.ransomware_demo_service import RansomwareDemoService
+        from backend.api.routes.auth import get_current_user
     except ImportError:
         get_ransomware_service = None
         get_pe_detection_service = None
@@ -132,11 +141,13 @@ except ImportError:
         get_executable_analysis_service = None
         get_ransomware_response_orchestration_service = None
         get_ransomware_incident_report_service = None
+        RansomwareDemoService = None
+        get_current_user = None
         MassEncryptionDetector = None
         FileActivity = None
 
 
-router = APIRouter(prefix="/ransomware", tags=["Ransomware Detection"])
+router = APIRouter(prefix="/ransomware", tags=["Ransomware Detection"], dependencies=[Depends(get_current_user)])
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 ALLOWED_BINARY_DIR = (BACKEND_ROOT / "data" / "quarantine").resolve()
@@ -270,6 +281,49 @@ def build_report_context(threat_context: Dict[str, Any]) -> Dict[str, Any]:
 # =============================================================================
 # SCAN ENDPOINTS
 # =============================================================================
+
+
+def _get_demo_service():
+    if not RansomwareDemoService or not get_ransomware_orchestrator_agent:
+        raise HTTPException(status_code=503, detail="Ransomware demo detector is unavailable")
+    return RansomwareDemoService(get_ransomware_orchestrator_agent, get_ransomware_response_orchestration_service)
+
+
+@router.get("/demo/scenarios")
+async def list_ransomware_demo_scenarios():
+    return {"success": True, "scenarios": RansomwareDemoService.list_scenarios()}
+
+
+@router.post("/demo/runs")
+async def run_ransomware_demo(request: RansomwareDemoRunRequest, current_user: dict = Depends(get_current_user)):
+    try:
+        analyst = current_user.get("email") or current_user.get("id") or "authenticated-analyst"
+        return {"success": True, "run": _get_demo_service().run(request.scenario_id, request.scenario_version, analyst)}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Ransomware demo failed: {exc}")
+
+
+@router.get("/demo/runs")
+async def list_ransomware_demo_runs(limit: int = Query(50, ge=1, le=100)):
+    try:
+        return {"success": True, "runs": _get_demo_service().list_runs(limit)}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@router.get("/demo/runs/{run_id}")
+async def get_ransomware_demo_run(run_id: str):
+    try:
+        return {"success": True, "run": _get_demo_service().get(run_id)}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
 
 @router.post("/scan")
 async def scan_command(request: CommandScanRequest):

@@ -6,8 +6,6 @@ import {
   RefreshCw,
   Calendar,
   Shield,
-  AlertTriangle,
-  CheckCircle,
   Clock,
   FileJson,
   FileType,
@@ -16,7 +14,6 @@ import {
   Target,
   Activity,
   File,
-  Eye,
   Trash2,
 } from "lucide-react";
 
@@ -25,9 +22,7 @@ const API_BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:8000/api/
 const Reports = () => {
   const dashboardData = useDashboard() || {};
   const { refreshData } = dashboardData;
-  const threats = dashboardData.threats || [];
   const stats = dashboardData.stats || {};
-  const logs = dashboardData.logs || [];
   const [isGenerating, setIsGenerating] = useState(false);
   const [selectedReportType, setSelectedReportType] =
     useState("threat-summary");
@@ -46,7 +41,7 @@ const Reports = () => {
     }
     // Also fetch incident reports
     fetchIncidentReports();
-  }, []);
+  }, [refreshData]);
 
   // Fetch PDF incident reports from backend
   const fetchIncidentReports = async () => {
@@ -230,7 +225,7 @@ No threats have been detected during the selected period. The Autonomous Cyber D
         modelAccuracy: stats?.accuracy || 97.2,
       },
       aiAnalysis: generateAIAnalysis(currentThreats, stats),
-      recommendations: generateRecommendations(currentThreats),
+      recommendations: generateRecommendations(),
       threatBreakdown: generateThreatBreakdown(currentThreats),
       timeline: generateTimeline(currentThreats),
     };
@@ -275,7 +270,7 @@ The system has observed consistent threat patterns, with email-based phishing re
     `.trim();
   };
 
-  const generateRecommendations = (threats) => {
+  const generateRecommendations = () => {
     return [
       {
         priority: "High",

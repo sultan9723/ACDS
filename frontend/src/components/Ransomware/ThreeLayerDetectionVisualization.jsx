@@ -23,19 +23,6 @@ const ThreeLayerDetectionVisualization = ({ result }) => {
   const layer2Static = layers.layer2_static_executable_analysis || {};
   const layer3 = layers.layer3_mass_encryption || {};
 
-  const getVerdictColor = (verdict) => {
-    switch (verdict?.toUpperCase()) {
-      case "RANSOMWARE_DETECTED":
-        return "bg-red-900/50 text-red-400 border-red-900";
-      case "SUSPICIOUS":
-        return "bg-yellow-900/50 text-yellow-400 border-yellow-900";
-      case "BENIGN":
-        return "bg-green-900/50 text-green-400 border-green-900";
-      default:
-        return "bg-slate-900/50 text-slate-400 border-slate-700";
-    }
-  };
-
   const getLayerStatusColor = (status, isRansomware) => {
     if (status === "error") return "bg-red-900/30 text-red-400 border-red-800";
     if (status === "threat_detected" || isRansomware)
@@ -43,10 +30,6 @@ const ThreeLayerDetectionVisualization = ({ result }) => {
     if (status === "ready" || status === "monitoring")
       return "bg-green-900/30 text-green-400 border-green-800";
     return "bg-slate-900/30 text-slate-400 border-slate-700";
-  };
-
-  const getProgressBarColor = (isRansomware) => {
-    return isRansomware ? "bg-red-500" : "bg-green-500";
   };
 
   const formatConfidence = (value) => {

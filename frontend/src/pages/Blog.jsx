@@ -3,12 +3,10 @@ import { Link } from "react-router-dom";
 import {
   Shield,
   ArrowLeft,
-  Calendar,
   Clock,
   User,
   ArrowRight,
   Search,
-  Tag,
 } from "lucide-react";
 
 const Blog = () => {

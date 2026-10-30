@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import api from "../../utils/api";
 import { Card, CardContent } from "../ui/Card";
+import { actionStatusLabel, executionModeLabel } from "../../utils/responseActions";
 
 const ACTION_LABELS = {
   quarantine_file: "Quarantine",
@@ -241,7 +242,7 @@ const ResponseActionsPanel = ({ threat, embedded = false }) => {
                       {item.description || item.timeline_event || item.label}
                     </p>
                     <p className="text-slate-500 mt-1">
-                      {item.status || "recorded"} | {item.timestamp}
+                      {actionStatusLabel(item.action_status)} · {executionModeLabel(item.execution_mode)} | {item.timestamp}
                     </p>
                   </div>
                 </div>

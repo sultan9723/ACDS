@@ -75,7 +75,7 @@ const RansomwareModule = () => {
               3-Layer Detection Active
             </span>
             <span className="rounded-full border border-cyan-500/25 bg-cyan-500/10 px-3 py-1 text-xs font-semibold text-cyan-200">
-              ML + Rules
+              Detection mode shown per run
             </span>
           </div>
         </div>

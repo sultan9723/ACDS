@@ -7,7 +7,6 @@ import {
   Zap,
   Building,
   Rocket,
-  HelpCircle,
   ChevronDown,
   ChevronUp,
 } from "lucide-react";

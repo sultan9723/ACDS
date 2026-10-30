@@ -3,6 +3,10 @@ import { Card, CardHeader, CardTitle, CardContent } from "../ui/Card";
 import { Badge } from "../ui/Badge";
 
 const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:8000/api/v1").replace(/\/$/, "");
+const authHeaders = () => {
+  const token = localStorage.getItem("authToken") || localStorage.getItem("token");
+  return token ? { Authorization: `Bearer ${token}` } : {};
+};
 
 const fakeLogs = [
   "Monitoring file system...",
@@ -169,7 +173,7 @@ const ThreeLayerDetectionScanner = ({ onDetectionResult }) => {
 
       const response = await fetch(endpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders() },
         body: JSON.stringify(payload),
       });
       const data = await response.json().catch(() => ({}));
@@ -245,6 +249,8 @@ const ThreeLayerDetectionScanner = ({ onDetectionResult }) => {
     const xhr = new XMLHttpRequest();
     activeUploadRef.current = xhr;
     xhr.open("POST", `${API_BASE}/ransomware/upload-executable`);
+    const token = localStorage.getItem("authToken") || localStorage.getItem("token");
+    if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) {
         setUploadProgress(Math.round((event.loaded / event.total) * 100));

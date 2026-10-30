@@ -22,19 +22,13 @@ const LiveTestingPanel = () => {
   } = dashboardData;
 
   const [testCount, setTestCount] = useState(10);
-  const [lastTestSummary, setLastTestSummary] = useState(null);
-  const [error, setError] = useState(null);
 
   const handleRunTest = async () => {
-    setError(null);
     try {
       const result = await runLiveTest(testCount);
-      if (result && result.success) {
-        setLastTestSummary(result.summary);
-      }
+      if (result && result.success) return result.summary;
     } catch (err) {
       console.error("Test failed:", err);
-      setError("Test failed. Please try again.");
     }
   };
 

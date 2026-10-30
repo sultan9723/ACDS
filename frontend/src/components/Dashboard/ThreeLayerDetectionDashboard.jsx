@@ -2,6 +2,10 @@ import React, { useState, useEffect } from "react";
 import { Card, CardHeader, CardTitle, CardContent } from "../ui/Card";
 
 const API_BASE = "http://localhost:8000/api/v1";
+const authHeaders = () => {
+  const token = localStorage.getItem("authToken") || localStorage.getItem("token");
+  return token ? { Authorization: `Bearer ${token}` } : {};
+};
 
 const ThreeLayerDetectionDashboard = () => {
   const [layerStatus, setLayerStatus] = useState(null);
@@ -23,7 +27,7 @@ const ThreeLayerDetectionDashboard = () => {
 
   const fetchLayerStatus = async () => {
     try {
-      const res = await fetch(`${API_BASE}/ransomware/layers/status`);
+      const res = await fetch(`${API_BASE}/ransomware/layers/status`, { headers: authHeaders() });
       const data = await res.json();
       if (data.success) {
         setLayerStatus(data.status);
@@ -36,7 +40,7 @@ const ThreeLayerDetectionDashboard = () => {
   const fetchThreats = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/ransomware/list?limit=100`);
+      const res = await fetch(`${API_BASE}/ransomware/list?limit=100`, { headers: authHeaders() });
       const data = await res.json();
       if (data.success) {
         setThreats(data.threats || []);
