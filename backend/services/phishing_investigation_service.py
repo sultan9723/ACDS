@@ -635,7 +635,11 @@ class PhishingInvestigationService:
             self._audit(case, "submission_received", actor, "accepted", {"source": event["source"]})
             try:
                 orchestrator = self.orchestrator_factory()
-                result = orchestrator.process_email(event["content"], event.get("email_id") or event["event_id"], include_response=False)
+                # The canonical orchestrator already exposes the fixed
+                # detection/explainability pipeline; keep this call compatible
+                # with its actual process_email contract and do not request
+                # autonomous response execution here.
+                result = orchestrator.process_email(event["content"], event.get("email_id") or event["event_id"])
                 detection = (result.get("pipeline_results") or {}).get("detection") or {}
                 explanation = (result.get("pipeline_results") or {}).get("explainability") or {}
                 if detection.get("status") in {"error", "failed"} or not isinstance(detection.get("is_phishing"), bool):
