@@ -109,6 +109,26 @@ class IncidentReportGenerator:
         if not REPORTLAB_AVAILABLE:
             print("Warning: ReportLab not available, cannot generate PDF report")
             return None
+
+        # The phishing backup CLI gates the same Mongo workflow before it
+        # copies case data and PDFs.  Check before creating a PDF or metadata
+        # record so a quiesced backup cannot race report generation.
+        try:
+            try:
+                from database.connection import get_collection
+                from services.phishing_backup_restore import BackupError, assert_writes_allowed
+            except ImportError:
+                from backend.database.connection import get_collection
+                from backend.services.phishing_backup_restore import BackupError, assert_writes_allowed
+            report_collection = get_collection("incident_reports")
+            if report_collection is not None:
+                assert_writes_allowed(report_collection)
+        except Exception as exc:
+            if isinstance(exc, BackupError):
+                raise
+            # Preserve the existing report generator fallback when the
+            # optional database connection is unavailable.
+            pass
         
         try:
             # Generate unique report ID
@@ -658,6 +678,15 @@ class IncidentReportGenerator:
         for report in self._reports_metadata:
             if report.get("report_id") == report_id:
                 return report
+        try:
+            from database.connection import get_collection
+            reports_col = get_collection("incident_reports")
+            if reports_col is not None:
+                report = reports_col.find_one({"report_id": report_id}, {"_id": 0})
+                if report:
+                    return report
+        except Exception as e:
+            print(f"Warning: Could not fetch report metadata: {e.__class__.__name__}")
         return None
     
     def get_report_filepath(self, report_id: str) -> Optional[str]:

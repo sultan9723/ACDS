@@ -90,3 +90,39 @@ Existing handoffs contain prior session claims about Docker/browser workflows. T
 4. Optional malware, ransomware, and credential-stuffing model artifacts remain unavailable; their demos use explicitly labeled heuristic/rule-based behavior.
 
 The product is **not production-ready** and is not marked as such by this document.
+
+## Security acceptance gate
+
+The scoped phishing security acceptance now has **5 focused tests passing**
+for token rejection, streaming import limits, actor identity, proposal
+approval binding, authenticated/path-contained PDF access, and the
+single-organization role boundary. See
+[SOC_SECURITY_ACCEPTANCE.md](SOC_SECURITY_ACCEPTANCE.md) for the role matrix,
+commands, and code-inspection limits. The isolated writer/quiescence gate is
+PASS; live-instance rehearsal, Docker/browser verification, crash/snapshot
+recovery, backup encryption/authentication restoration, and deferred
+local-model evaluation remain BLOCKED or DEFERRED. Single-organization
+multitenant isolation is a future capability, not a pilot gate. Current HEAD remains
+`956ebf00ac5d77da174ac1575bf04cfbd6c406ef`.
+
+## Backup/restore gate (current local evidence)
+
+The isolated authenticated Mongo backup/restore acceptance passed **4 tests**
+using a unique non-`acds` database. It verified case/import/audit/assistant
+trace/report data, index recreation, nested BSON evidence, PDF checksum
+association, and rejection of corrupt, missing, invalid, and unsafe inputs.
+See [SOC_BACKUP_RESTORE_HANDOFF.md](SOC_BACKUP_RESTORE_HANDOFF.md) for the
+exact sanitized command and result. This does not verify an atomic live
+snapshot, crash recovery, Docker/browser operation, authentication-secret
+restoration, or local-model evaluation.
+
+The backup CLI and quiescence gate are present in the working tree. An
+independent-process writer was blocked during quiescence and resumed after
+release; explicit stale-lock recovery was verified in the isolated database.
+This supported procedure was not exercised against the running application or
+Mongo. Pilot gates PASS locally: scoped backup validation, isolated restore,
+writer blocking/resume, and role-boundary tests. Future/blocked gates include
+live operational rehearsal, Mongo snapshot/crash recovery, encrypted backup
+handling, authentication/configuration restoration, Docker/browser
+verification, and deferred local-model evaluation. Current HEAD remains
+`956ebf00ac5d77da174ac1575bf04cfbd6c406ef`.

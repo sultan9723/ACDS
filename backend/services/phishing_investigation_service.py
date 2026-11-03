@@ -1,0 +1,890 @@
+"""Customer-useful phishing investigation persistence and safe response workflow.
+
+This service deliberately reuses the existing ``agents.OrchestratorAgent``
+for detection and evidence.  It adds the case/event/audit boundary around that
+pipeline; it is not a second detector or orchestration framework.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import os
+import threading
+import uuid
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+try:
+    from database.connection import get_collection
+    from agents.orchestrator_agent import get_orchestrator_agent
+except ImportError:
+    from backend.database.connection import get_collection
+    from backend.agents.orchestrator_agent import get_orchestrator_agent
+
+try:
+    from pymongo import ReturnDocument
+    from pymongo.errors import DuplicateKeyError
+except ImportError:  # pragma: no cover - dependency is declared by the backend
+    DuplicateKeyError = type("DuplicateKeyError", (Exception,), {})
+
+
+SCHEMA_VERSION = "1.0"
+DETECTOR_VERSION = "2.0.0"
+MAX_CONTENT_LENGTH = 100_000
+MAX_IMPORT_BYTES = 2 * 1024 * 1024
+MAX_IMPORT_RECORDS = 100
+IMPORT_LEASE_SECONDS = 5
+IMPORT_COLLECTION = "phishing_investigation_imports"
+COLLECTION = "phishing_investigations"
+AUDIT_COLLECTION = "phishing_investigation_audit"
+DEFAULT_PATH = Path(os.getenv("PHISHING_INVESTIGATIONS_PATH", "data/phishing_investigations.json"))
+DEFAULT_PERSISTENCE_MODE = os.getenv("PHISHING_INVESTIGATION_PERSISTENCE_MODE", "mongo").strip().lower()
+
+ALLOWED_DECISIONS = {"true_positive", "false_positive", "needs_review"}
+CASE_TRANSITIONS = {
+    "detected": {"under_review", "response_pending", "closed"},
+    "under_review": {"response_pending", "closed"},
+    "response_pending": {"response_approved", "response_rejected"},
+    "response_approved": {"response_completed", "response_failed"},
+    "response_rejected": {"closed"},
+    "response_completed": {"closed"},
+    "response_failed": {"closed"},
+    "detection_failed": {"closed"},
+    "closed": set(),
+}
+
+QUEUE_SORT_FIELDS = {
+    "updated_at": "updated_at",
+    "created_at": "created_at",
+    "case_id": "case_id",
+    "severity": "detection.severity",
+}
+QUEUE_STATUSES = set(CASE_TRANSITIONS) | {"response_rejected"}
+QUEUE_SEVERITIES = {"LOW", "MEDIUM", "HIGH", "CRITICAL", "UNKNOWN"}
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def actor_record(actor: Dict[str, Any]) -> Dict[str, str]:
+    """Return only non-sensitive actor identity fields from a JWT user."""
+    return {
+        "user_id": str(actor.get("id") or actor.get("user_id") or "unknown"),
+        "email": str(actor.get("email") or "unknown"),
+        "role": str(actor.get("role") or "user"),
+    }
+
+
+def json_safe(value: Any) -> Any:
+    """Serialize BSON/datetime values without changing stored identifiers."""
+    if isinstance(value, dict):
+        return {str(k): json_safe(v) for k, v in value.items() if k != "_id"}
+    if isinstance(value, list):
+        return [json_safe(item) for item in value]
+    if isinstance(value, tuple):
+        return [json_safe(item) for item in value]
+    if isinstance(value, datetime):
+        return value.astimezone(timezone.utc).isoformat()
+    if value.__class__.__name__ == "ObjectId":
+        return str(value)
+    return value
+
+
+def _event_id(payload: Dict[str, Any]) -> str:
+    material = "|".join(
+        str(payload.get(key) or "")
+        for key in ("source", "email_id", "sender", "recipient", "subject", "content")
+    )
+    return f"evt_{hashlib.sha256(material.encode('utf-8')).hexdigest()[:24]}"
+
+
+def _proposal_hash(actions: Any) -> str:
+    material = json.dumps(actions or [], sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+class PhishingInvestigationStore:
+    """Repository with explicit durable Mongo or explicitly selected local mode."""
+
+    _lock = threading.RLock()
+
+    def __init__(self, path: Optional[str] = None, persistence_mode: Optional[str] = None):
+        self.path = Path(path or DEFAULT_PATH)
+        self.mode = (persistence_mode or DEFAULT_PERSISTENCE_MODE).strip().lower()
+        if self.mode not in {"mongo", "local"}:
+            raise ValueError("PHISHING_INVESTIGATION_PERSISTENCE_MODE must be 'mongo' or 'local'")
+        if self.mode == "local":
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._ensure_file()
+
+    @property
+    def is_durable(self) -> bool:
+        return self.mode == "mongo"
+
+    def persistence_status(self) -> Dict[str, Any]:
+        collection_available = self._collection(COLLECTION) is not None if self.is_durable else True
+        return {
+            "mode": self.mode,
+            "durable": self.is_durable and collection_available,
+            "available": collection_available,
+        }
+
+    def _require_collection(self, name: str):
+        collection = self._collection(name)
+        if collection is None:
+            raise PersistenceUnavailable("Durable phishing investigation store is unavailable")
+        return collection
+
+    @staticmethod
+    def _assert_writes_allowed(collection) -> None:
+        try:
+            from services.phishing_backup_restore import assert_writes_allowed
+        except ImportError:
+            from backend.services.phishing_backup_restore import assert_writes_allowed
+        assert_writes_allowed(collection)
+
+    def _ensure_file(self) -> None:
+        if not self.path.exists():
+            self.path.write_text(json.dumps({"schema_version": SCHEMA_VERSION, "cases": []}, indent=2), encoding="utf-8")
+
+    def _read_local(self) -> Dict[str, Any]:
+        try:
+            return json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {"schema_version": SCHEMA_VERSION, "cases": []}
+
+    def _write_local(self, data: Dict[str, Any]) -> None:
+        temporary = self.path.with_suffix(self.path.suffix + ".tmp")
+        temporary.write_text(json.dumps(json_safe(data), indent=2), encoding="utf-8")
+        temporary.replace(self.path)
+
+    def _collection(self, name: str):
+        try:
+            return get_collection(name) if get_collection else None
+        except Exception:
+            return None
+
+    def find_by_event(self, event_id: str) -> Optional[Dict[str, Any]]:
+        if self.is_durable:
+            collection = self._require_collection(COLLECTION)
+            found = collection.find_one({"event.event_id": event_id})
+            return json_safe(found) if found else None
+        with self._lock:
+            return next((copy.deepcopy(item) for item in self._read_local().get("cases", []) if item.get("event", {}).get("event_id") == event_id), None)
+
+    def find_import(self, import_id: str) -> Optional[Dict[str, Any]]:
+        if self.is_durable:
+            collection = self._require_collection(IMPORT_COLLECTION)
+            found = collection.find_one({"import_id": import_id})
+            return json_safe(found) if found else None
+        with self._lock:
+            return next((copy.deepcopy(item) for item in self._read_local().get("imports", []) if item.get("import_id") == import_id), None)
+
+    def save_import(self, import_document: Dict[str, Any]) -> Dict[str, Any]:
+        with self._lock:
+            if self.is_durable:
+                collection = self._require_collection(IMPORT_COLLECTION)
+                self._assert_writes_allowed(collection)
+                try:
+                    collection.create_index("import_id", unique=True)
+                    collection.insert_one(copy.deepcopy(import_document))
+                except DuplicateKeyError:
+                    existing = self.find_import(import_document["import_id"])
+                    if existing:
+                        return existing
+                    raise PersistenceUnavailable("Durable phishing import reservation was lost")
+                except Exception as exc:
+                    raise PersistenceUnavailable("Durable phishing import write failed") from exc
+            else:
+                data = self._read_local()
+                existing = next((item for item in data.setdefault("imports", []) if item.get("import_id") == import_document["import_id"]), None)
+                if existing:
+                    return copy.deepcopy(existing)
+                data["imports"].append(copy.deepcopy(import_document))
+                try:
+                    self._write_local(data)
+                except Exception as exc:
+                    raise PersistenceUnavailable("Local phishing import write failed") from exc
+            return copy.deepcopy(import_document)
+
+    def update_import(self, import_id: str, updates: Dict[str, Any]) -> Dict[str, Any]:
+        with self._lock:
+            if self.is_durable:
+                collection = self._require_collection(IMPORT_COLLECTION)
+                self._assert_writes_allowed(collection)
+                try:
+                    result = collection.update_one({"import_id": import_id}, {"$set": copy.deepcopy(updates)})
+                except Exception as exc:
+                    raise PersistenceUnavailable("Durable phishing import update failed") from exc
+                if result.matched_count != 1:
+                    raise PersistenceUnavailable("Durable phishing import record disappeared")
+            else:
+                data = self._read_local()
+                target = next((item for item in data.setdefault("imports", []) if item.get("import_id") == import_id), None)
+                if target is None:
+                    raise PersistenceUnavailable("Local phishing import record disappeared")
+                target.update(copy.deepcopy(updates))
+                try:
+                    self._write_local(data)
+                except Exception as exc:
+                    raise PersistenceUnavailable("Local phishing import update failed") from exc
+            result = self.find_import(import_id)
+            if result is None:
+                raise PersistenceUnavailable("Phishing import reload failed")
+            return result
+
+    def claim_import_record(self, import_id: str, source_record_id: str, lease_id: str) -> Optional[Dict[str, Any]]:
+        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=IMPORT_LEASE_SECONDS)).isoformat()
+        if self.is_durable:
+            collection = self._require_collection(IMPORT_COLLECTION)
+            self._assert_writes_allowed(collection)
+            try:
+                document = collection.find_one_and_update(
+                    {"import_id": import_id, "records": {"$elemMatch": {"source_record_id": source_record_id, "$or": [{"state": {"$in": ["pending", "retryable"]}}, {"state": "processing", "lease_at": {"$lt": cutoff}}]}}},
+                    {"$set": {"records.$.state": "processing", "records.$.lease_id": lease_id, "records.$.lease_at": datetime.now(timezone.utc).isoformat(), "updated_at": utc_now()}},
+                    return_document=ReturnDocument.AFTER,
+                )
+            except Exception as exc:
+                raise PersistenceUnavailable("Durable phishing import claim failed") from exc
+            if not document:
+                return None
+            return next((copy.deepcopy(item) for item in document.get("records", []) if item.get("source_record_id") == source_record_id and item.get("lease_id") == lease_id), None)
+        with self._lock:
+            data = self._read_local()
+            target_import = next((item for item in data.setdefault("imports", []) if item.get("import_id") == import_id), None)
+            if not target_import:
+                return None
+            now = datetime.now(timezone.utc)
+            for item in target_import.get("records", []):
+                lease_at = self._as_datetime(item.get("lease_at"))
+                reclaimable = item.get("state") in {"pending", "retryable"} or (item.get("state") == "processing" and lease_at and (now - lease_at).total_seconds() >= IMPORT_LEASE_SECONDS)
+                if item.get("source_record_id") == source_record_id and reclaimable:
+                    item.update({"state": "processing", "lease_id": lease_id, "lease_at": now.isoformat()})
+                    target_import["updated_at"] = now.isoformat()
+                    self._write_local(data)
+                    return copy.deepcopy(item)
+            return None
+
+    def update_import_record(self, import_id: str, source_record_id: str, lease_id: str, result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        updates = {f"records.$.{key}": copy.deepcopy(value) for key, value in result.items()}
+        updates["records.$.lease_id"] = None
+        updates["records.$.lease_at"] = None
+        updates["updated_at"] = utc_now()
+        if self.is_durable:
+            collection = self._require_collection(IMPORT_COLLECTION)
+            self._assert_writes_allowed(collection)
+            try:
+                matched = collection.update_one({"import_id": import_id, "records": {"$elemMatch": {"source_record_id": source_record_id, "lease_id": lease_id}}}, {"$set": updates})
+            except Exception as exc:
+                raise PersistenceUnavailable("Durable phishing import result update failed") from exc
+            if matched.matched_count != 1:
+                raise StateConflict("Import record lease changed before its result was saved")
+        else:
+            with self._lock:
+                data = self._read_local()
+                target_import = next((item for item in data.setdefault("imports", []) if item.get("import_id") == import_id), None)
+                target = next((item for item in (target_import or {}).get("records", []) if item.get("source_record_id") == source_record_id and item.get("lease_id") == lease_id), None)
+                if not target:
+                    raise StateConflict("Import record lease changed before its result was saved")
+                target.update(copy.deepcopy(result)); target["lease_id"] = None; target["lease_at"] = None; target_import["updated_at"] = utc_now()
+                self._write_local(data)
+        return self.find_import(import_id)
+
+    def mark_import_retryable(self, import_id: str) -> Optional[Dict[str, Any]]:
+        now = datetime.now(timezone.utc)
+        cutoff = (now - timedelta(seconds=IMPORT_LEASE_SECONDS)).isoformat()
+        if self.is_durable:
+            collection = self._require_collection(IMPORT_COLLECTION)
+            self._assert_writes_allowed(collection)
+            try:
+                collection.update_one({"import_id": import_id}, {"$set": {"records.$[failed].state": "retryable", "updated_at": now.isoformat()}}, array_filters=[{"failed.state": "failed"}])
+                collection.update_one({"import_id": import_id}, {"$set": {"records.$[stale].state": "retryable", "updated_at": now.isoformat()}}, array_filters=[{"stale.state": "processing", "stale.lease_at": {"$lt": cutoff}}])
+            except Exception as exc:
+                raise PersistenceUnavailable("Durable phishing import recovery claim failed") from exc
+        else:
+            with self._lock:
+                data = self._read_local(); target = next((item for item in data.setdefault("imports", []) if item.get("import_id") == import_id), None)
+                if target:
+                    for item in target.get("records", []):
+                        lease_at = self._as_datetime(item.get("lease_at"))
+                        if item.get("state") == "failed" or (item.get("state") == "processing" and lease_at and (now - lease_at).total_seconds() >= IMPORT_LEASE_SECONDS): item["state"] = "retryable"
+                    target["updated_at"] = now.isoformat(); self._write_local(data)
+        return self.find_import(import_id)
+    def get(self, case_id: str) -> Optional[Dict[str, Any]]:
+        if self.is_durable:
+            collection = self._require_collection(COLLECTION)
+            found = collection.find_one({"case_id": case_id})
+            return json_safe(found) if found else None
+        with self._lock:
+            return next((copy.deepcopy(item) for item in self._read_local().get("cases", []) if item.get("case_id") == case_id), None)
+
+    @staticmethod
+    def _queue_item(case: Dict[str, Any]) -> Dict[str, Any]:
+        detection = case.get("detection") or {}
+        event = case.get("event") or {}
+        subject = str(event.get("subject") or "No subject")
+        return json_safe({
+            "case_id": case.get("case_id"),
+            "subject": subject[:160],
+            "severity": detection.get("severity") or "UNKNOWN",
+            "status": case.get("status"),
+            "owner": case.get("owner"),
+            "assignment_version": int(case.get("assignment_version", 0)),
+            "created_at": case.get("created_at"),
+            "updated_at": case.get("updated_at"),
+        })
+
+    @staticmethod
+    def _as_datetime(value: Any) -> Optional[datetime]:
+        if isinstance(value, datetime):
+            return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        if isinstance(value, str):
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+            except ValueError:
+                return None
+        return None
+
+    def list_cases(
+        self,
+        *,
+        page: int,
+        page_size: int,
+        statuses: Optional[set[str]] = None,
+        severity: Optional[str] = None,
+        assigned_to: Optional[str] = None,
+        unassigned: bool = False,
+        mine: Optional[Dict[str, Any]] = None,
+        created_from: Optional[datetime] = None,
+        created_to: Optional[datetime] = None,
+        sort_by: str = "updated_at",
+        sort_order: str = "desc",
+    ) -> Dict[str, Any]:
+        sort_field = QUEUE_SORT_FIELDS[sort_by]
+        if self.is_durable:
+            collection = self._require_collection(COLLECTION)
+            query: Dict[str, Any] = {}
+            if statuses:
+                query["status"] = {"$in": sorted(statuses)}
+            if severity:
+                query["detection.severity"] = severity
+            if assigned_to:
+                query["$or"] = [{"owner.user_id": assigned_to}, {"owner.email": assigned_to}]
+            elif unassigned:
+                query["$or"] = [{"owner": None}, {"owner.user_id": {"$exists": False}}]
+            if mine:
+                query["$or"] = [{"owner.user_id": str(mine.get("id"))}, {"owner.email": mine.get("email")}]
+            if created_from or created_to:
+                query["created_at"] = {}
+                if created_from:
+                    query["created_at"]["$gte"] = created_from.astimezone(timezone.utc).isoformat()
+                if created_to:
+                    query["created_at"]["$lte"] = created_to.astimezone(timezone.utc).isoformat()
+            projection = {
+                "_id": 0,
+                "case_id": 1,
+                "status": 1,
+                "owner": 1,
+                "assignment_version": 1,
+                "created_at": 1,
+                "updated_at": 1,
+                "event.subject": 1,
+                "detection.severity": 1,
+            }
+            direction = -1 if sort_order == "desc" else 1
+            cursor = collection.find(query, projection).sort([(sort_field, direction), ("case_id", direction)])
+            total = collection.count_documents(query)
+            items = [self._queue_item(item) for item in cursor.skip((page - 1) * page_size).limit(page_size)]
+            return {"items": items, "total": total}
+
+        with self._lock:
+            cases = self._read_local().get("cases", [])
+            filtered = []
+            mine_ids = {str(mine.get("id")), str(mine.get("email"))} if mine else set()
+            for case in cases:
+                detection = case.get("detection") or {}
+                owner = case.get("owner") or {}
+                if statuses and case.get("status") not in statuses:
+                    continue
+                if severity and str(detection.get("severity") or "UNKNOWN").upper() != severity:
+                    continue
+                owner_values = {str(owner.get("user_id")), str(owner.get("email"))}
+                if assigned_to and assigned_to not in owner_values:
+                    continue
+                if unassigned and case.get("owner"):
+                    continue
+                if mine and not mine_ids.intersection(owner_values):
+                    continue
+                created_at = self._as_datetime(case.get("created_at"))
+                if created_from and (created_at is None or created_at < created_from):
+                    continue
+                if created_to and (created_at is None or created_at > created_to):
+                    continue
+                filtered.append(case)
+
+            def sort_value(item: Dict[str, Any]):
+                if sort_by == "severity":
+                    return {"UNKNOWN": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}.get(
+                        str((item.get("detection") or {}).get("severity") or "UNKNOWN").upper(), 0
+                    )
+                return item.get(sort_by) or ""
+
+            reverse = sort_order == "desc"
+            filtered.sort(key=lambda item: (sort_value(item), item.get("case_id") or ""), reverse=reverse)
+            start = (page - 1) * page_size
+            return {"items": [self._queue_item(item) for item in filtered[start:start + page_size]], "total": len(filtered)}
+
+    @staticmethod
+    def _same_event(existing: Dict[str, Any], incoming: Dict[str, Any]) -> bool:
+        existing_event = existing.get("event", {})
+        # Provenance includes the submitting actor, which must not make a
+        # retry of the same event key conflict.  Identity is recorded on the
+        # case/audit trail; payload equivalence is based on the event fields.
+        comparable = ("event_id", "event_time", "source", "source_namespace", "source_record_id", "email_id", "sender", "recipient", "subject", "content")
+        return all(existing_event.get(key) == incoming.get(key) for key in comparable)
+
+    def save_new(self, case: Dict[str, Any]) -> Dict[str, Any]:
+        with self._lock:
+            existing = self.find_by_event(case["event"]["event_id"])
+            if existing:
+                if not self._same_event(existing, case["event"]):
+                    raise EventConflict("event_id is already associated with a different payload")
+                return existing
+            if self.is_durable:
+                collection = self._require_collection(COLLECTION)
+                self._assert_writes_allowed(collection)
+                try:
+                    collection.create_index("case_id", unique=True)
+                    collection.create_index("event.event_id", unique=True)
+                    collection.insert_one(copy.deepcopy(case))
+                except DuplicateKeyError:
+                    existing = self.find_by_event(case["event"]["event_id"])
+                    if existing and self._same_event(existing, case["event"]):
+                        return existing
+                    raise EventConflict("event_id is already associated with a different payload")
+                except Exception as exc:
+                    raise PersistenceUnavailable("Durable phishing investigation write failed") from exc
+            else:
+                data = self._read_local()
+                data.setdefault("cases", []).append(copy.deepcopy(case))
+                try:
+                    self._write_local(data)
+                except Exception as exc:
+                    raise PersistenceUnavailable("Local phishing investigation write failed") from exc
+            return copy.deepcopy(case)
+
+    def update_transition(self, case_id: str, expected_status: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            if self.is_durable:
+                collection = self._require_collection(COLLECTION)
+                self._assert_writes_allowed(collection)
+                try:
+                    result = collection.update_one(
+                        {"case_id": case_id, "status": expected_status},
+                        {"$set": copy.deepcopy(updates)},
+                    )
+                except Exception as exc:
+                    raise PersistenceUnavailable("Durable phishing investigation update failed") from exc
+                if result.matched_count != 1:
+                    current = collection.find_one({"case_id": case_id})
+                    if current is None:
+                        return None
+                    raise StateConflict(f"Case changed from expected state {expected_status}")
+            else:
+                data = self._read_local()
+                target = next((item for item in data.get("cases", []) if item.get("case_id") == case_id), None)
+                if target is None:
+                    return None
+                if target.get("status") != expected_status:
+                    raise StateConflict(f"Case changed from expected state {expected_status}")
+                target.update(copy.deepcopy(updates))
+                try:
+                    self._write_local(data)
+                except Exception as exc:
+                    raise PersistenceUnavailable("Local phishing investigation update failed") from exc
+            return self.get(case_id)
+
+    def update_assignment(self, case_id: str, expected_version: int, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            if self.is_durable:
+                collection = self._require_collection(COLLECTION)
+                self._assert_writes_allowed(collection)
+                try:
+                    version_filter: Dict[str, Any] = {"case_id": case_id, "assignment_version": expected_version}
+                    if expected_version == 0:
+                        version_filter = {"case_id": case_id, "$or": [{"assignment_version": 0}, {"assignment_version": {"$exists": False}}]}
+                    result = collection.update_one(
+                        version_filter,
+                        {"$set": copy.deepcopy(updates), "$inc": {"assignment_version": 1}},
+                    )
+                except Exception as exc:
+                    raise PersistenceUnavailable("Durable phishing assignment update failed") from exc
+                if result.matched_count != 1:
+                    current = collection.find_one({"case_id": case_id})
+                    if current is None:
+                        return None
+                    raise StateConflict("Case assignment changed since it was loaded")
+            else:
+                data = self._read_local()
+                target = next((item for item in data.get("cases", []) if item.get("case_id") == case_id), None)
+                if target is None:
+                    return None
+                if int(target.get("assignment_version", 0)) != expected_version:
+                    raise StateConflict("Case assignment changed since it was loaded")
+                target.update(copy.deepcopy(updates))
+                target["assignment_version"] = expected_version + 1
+                try:
+                    self._write_local(data)
+                except Exception as exc:
+                    raise PersistenceUnavailable("Local phishing assignment update failed") from exc
+            return self.get(case_id)
+
+
+_store: Optional[PhishingInvestigationStore] = None
+
+
+def get_phishing_investigation_store() -> PhishingInvestigationStore:
+    global _store
+    if _store is None:
+        _store = PhishingInvestigationStore()
+    return _store
+
+
+class PersistenceUnavailable(RuntimeError):
+    pass
+
+
+class EventConflict(RuntimeError):
+    pass
+
+
+class StateConflict(RuntimeError):
+    pass
+
+
+class PhishingInvestigationService:
+    def __init__(self, store: Optional[PhishingInvestigationStore] = None, orchestrator_factory=None):
+        self.store = store or get_phishing_investigation_store()
+        self.orchestrator_factory = orchestrator_factory or get_orchestrator_agent
+
+    def _audit(self, case: Dict[str, Any], event_type: str, actor: Dict[str, Any], outcome: str, details: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        entry = {
+            "audit_id": f"audit_{uuid.uuid4().hex}",
+            "event_type": event_type,
+            "case_id": case["case_id"],
+            "event_id": case["event"]["event_id"],
+            "correlation_id": case["correlation_id"],
+            "actor": actor_record(actor),
+            "timestamp": utc_now(),
+            "outcome": outcome,
+            "details": details or {},
+        }
+        case.setdefault("audit_events", []).append(entry)
+        return entry
+
+    def submit(self, payload: Dict[str, Any], actor: Dict[str, Any]) -> Dict[str, Any]:
+        if not payload.get("content") or len(payload["content"]) > MAX_CONTENT_LENGTH:
+            raise ValueError(f"content is required and must be at most {MAX_CONTENT_LENGTH} characters")
+        # Keep event time distinct from ingestion time.  When a source does
+        # not provide event time it remains null so retries have identical
+        # idempotency material; ingested_at records receipt time.
+        event_time = payload.get("event_time")
+        event = {
+            "schema_version": SCHEMA_VERSION,
+            "event_id": payload.get("event_id") or _event_id({**payload, "event_time": event_time}),
+            "event_time": event_time,
+            "ingested_at": utc_now(),
+            "source": payload.get("source") or "analyst_api",
+            "provenance": payload.get("provenance") or {"kind": "analyst_submission", "actor_id": actor_record(actor)["user_id"]},
+            "email_id": payload.get("email_id"),
+            "sender": payload.get("sender"),
+            "recipient": payload.get("recipient"),
+            "subject": payload.get("subject"),
+            "content": payload["content"],
+            "source_namespace": payload.get("source_namespace"),
+            "source_record_id": payload.get("source_record_id"),
+        }
+        with self.store._lock:
+            existing = self.store.find_by_event(event["event_id"])
+            if existing:
+                if not self.store._same_event(existing, event):
+                    raise EventConflict("event_id is already associated with a different payload")
+                return existing
+
+            case = {
+                "schema_version": SCHEMA_VERSION,
+                "case_id": f"case_{uuid.uuid4().hex}",
+                "correlation_id": f"corr_{uuid.uuid4().hex}",
+                "event": event,
+                "owner": actor_record(actor),
+                "assignment_version": 0,
+                "status": "detected",
+                "analyst_notes": [],
+                "decision_history": [],
+                "response": {"status": "not_proposed", "execution": None, "history": []},
+                "report_id": None,
+                "created_at": utc_now(),
+                "updated_at": utc_now(),
+                "audit_events": [],
+            }
+            self._audit(case, "submission_received", actor, "accepted", {"source": event["source"]})
+            try:
+                orchestrator = self.orchestrator_factory()
+                result = orchestrator.process_email(event["content"], event.get("email_id") or event["event_id"], include_response=False)
+                detection = (result.get("pipeline_results") or {}).get("detection") or {}
+                explanation = (result.get("pipeline_results") or {}).get("explainability") or {}
+                if detection.get("status") in {"error", "failed"} or not isinstance(detection.get("is_phishing"), bool):
+                    raise RuntimeError(detection.get("error") or "Detection did not produce a valid assessment")
+                case["detection"] = {
+                    "is_phishing": detection["is_phishing"],
+                    "confidence": detection.get("confidence"),
+                    "risk_score": detection.get("risk_score"),
+                    "severity": detection.get("severity"),
+                    "mode": "ml_model" if detection.get("model_used") else "heuristic",
+                    "detector_version": getattr(orchestrator.detection_agent, "VERSION", DETECTOR_VERSION),
+                    "status": "completed",
+                }
+                case["evidence"] = {
+                    "explanation": explanation.get("explanation"),
+                    "iocs": explanation.get("iocs", {}),
+                    "keywords": explanation.get("keyword_analysis", {}),
+                    "items": explanation.get("evidence", []),
+                }
+                case["pipeline_trace"] = json_safe(result.get("lifecycle_trace", {}))
+                case["report_id"] = result.get("report_id")
+                self._audit(case, "detection_completed", actor, "phishing" if detection["is_phishing"] else "safe", {"mode": case["detection"]["mode"], "detector_version": case["detection"]["detector_version"]})
+            except Exception as exc:
+                case["status"] = "detection_failed"
+                case["detection"] = {"status": "failed", "error": str(exc), "mode": "not_assessed", "detector_version": DETECTOR_VERSION}
+                case["evidence"] = {"items": [], "status": "unavailable"}
+                self._audit(case, "detection_failed", actor, "failed", {"error_type": exc.__class__.__name__})
+            case["updated_at"] = utc_now()
+            return self.store.save_new(case)
+
+    def get(self, case_id: str) -> Optional[Dict[str, Any]]:
+        return self.store.get(case_id)
+
+    @staticmethod
+    def _public_import(document: Dict[str, Any]) -> Dict[str, Any]:
+        public = {key: copy.deepcopy(value) for key, value in document.items() if key not in {"request_hash", "run_id"}}
+        public_records = []
+        for record in document.get("records", []):
+            item = {key: copy.deepcopy(record[key]) for key in ("source_record_id", "source_namespace", "event_id", "outcome", "case_id", "status", "error", "error_type") if key in record}
+            if record.get("state") == "processing" and "outcome" not in item:
+                item["outcome"] = "interrupted"
+            elif record.get("state") == "pending" and "outcome" not in item:
+                item["outcome"] = "pending"
+            public_records.append(item)
+        public["records"] = public_records
+        public["recovery_available"] = any(record.get("state") in {"pending", "processing", "retryable", "failed"} for record in document.get("records", []))
+        return json_safe(public)
+
+    @staticmethod
+    def _import_summary(records: List[Dict[str, Any]]) -> Dict[str, int]:
+        summary = {"total": len(records), "completed": 0, "duplicate": 0, "conflict": 0, "failed": 0}
+        for record in records:
+            if record.get("outcome") in summary:
+                summary[record["outcome"]] += 1
+        return summary
+
+    def _process_import(self, import_id: str, actor: Dict[str, Any], resume: bool = False):
+        if resume:
+            self.store.mark_import_retryable(import_id)
+        current = self.store.find_import(import_id)
+        if not current:
+            raise KeyError(import_id)
+        for source_record_id in [item.get("source_record_id") for item in current.get("records", [])]:
+            lease_id = f"lease_{uuid.uuid4().hex}"
+            claimed = self.store.claim_import_record(import_id, source_record_id, lease_id)
+            if not claimed:
+                continue
+            input_record = claimed.get("input") or {}
+            namespace = claimed.get("source_namespace")
+            event_id = claimed.get("event_id")
+            event_payload = {
+                "event_id": event_id,
+                "event_time": input_record.get("event_time"),
+                "source": current.get("source"),
+                "source_namespace": namespace,
+                "source_record_id": source_record_id,
+                "provenance": {**(current.get("provenance") or {}), "import_id": import_id, "source_namespace": namespace},
+                "email_id": source_record_id,
+                "sender": input_record.get("sender"),
+                "recipient": input_record.get("recipient"),
+                "subject": input_record.get("subject"),
+                "content": input_record.get("content"),
+            }
+            try:
+                prior = self.store.find_by_event(event_id)
+                case = self.submit(event_payload, actor)
+                outcome = "failed" if case.get("status") == "detection_failed" else ("duplicate" if prior else "completed")
+                result = {"state": outcome, "outcome": outcome, "case_id": case.get("case_id"), "status": case.get("status")}
+            except EventConflict as exc:
+                result = {"state": "conflict", "outcome": "conflict", "error": str(exc)}
+            except Exception as exc:
+                result = {"state": "failed", "outcome": "failed", "error_type": exc.__class__.__name__}
+            self.store.update_import_record(import_id, source_record_id, lease_id, result)
+        current = self.store.find_import(import_id)
+        if not current:
+            raise KeyError(import_id)
+        summary = self._import_summary(current.get("records", []))
+        terminal = all(item.get("state") in {"completed", "duplicate", "conflict", "failed"} for item in current.get("records", []))
+        status = "completed" if terminal and summary["failed"] == 0 and summary["conflict"] == 0 else ("partial" if terminal else "processing")
+        audit_events = current.get("audit_events", [])
+        if resume:
+            audit_events = audit_events + [{"audit_id": f"audit_{uuid.uuid4().hex}", "event_type": "import_resumed", "import_id": import_id, "actor": actor_record(actor), "timestamp": utc_now(), "outcome": "accepted", "details": {"policy": "stale leases and failed records are retryable"}}]
+        if terminal and not any(item.get("event_type") == "import_completed" for item in audit_events):
+            audit_events = audit_events + [{"audit_id": f"audit_{uuid.uuid4().hex}", "event_type": "import_completed", "import_id": import_id, "actor": actor_record(actor), "timestamp": utc_now(), "outcome": status, "details": {"summary": summary}}]
+        updated = self.store.update_import(import_id, {"summary": summary, "status": status, "updated_at": utc_now(), "audit_events": audit_events})
+        return self._public_import(updated)
+
+    def import_batch(self, payload: Dict[str, Any], actor: Dict[str, Any]):
+        records = payload.get("records") or []
+        if len(records) > MAX_IMPORT_RECORDS:
+            raise ValueError(f"records must contain at most {MAX_IMPORT_RECORDS} items")
+        import_id = payload.get("import_id")
+        source = payload.get("source")
+        if not import_id or not source or not records:
+            raise ValueError("import_id, source, and at least one record are required")
+        canonical = {"schema_version": payload.get("schema_version"), "import_id": import_id, "source": source, "provenance": payload.get("provenance") or {}, "records": records}
+        request_hash = hashlib.sha256(json.dumps(canonical, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
+        existing_import = self.store.find_import(import_id)
+        if existing_import:
+            if existing_import.get("request_hash") != request_hash:
+                raise EventConflict("import_id is already associated with different content")
+            return self._public_import(existing_import), True
+        namespace = f"{source}::json_batch"
+        internal_records = []
+        for record in records:
+            source_record_id = record["source_record_id"]
+            event_id = f"evt_{hashlib.sha256(f'{namespace}|{source_record_id}'.encode('utf-8')).hexdigest()[:24]}"
+            internal_records.append({"source_record_id": source_record_id, "source_namespace": namespace, "event_id": event_id, "input": copy.deepcopy(record), "state": "pending", "lease_id": None, "lease_at": None})
+        submitted_at = utc_now()
+        import_document = {"schema_version": payload.get("schema_version") or SCHEMA_VERSION, "import_id": import_id, "source": source, "provenance": payload.get("provenance") or {}, "request_hash": request_hash, "status": "processing", "submitted_by": actor_record(actor), "submitted_at": submitted_at, "updated_at": submitted_at, "records": internal_records, "summary": {"total": len(records), "completed": 0, "duplicate": 0, "conflict": 0, "failed": 0}, "audit_events": [{"audit_id": f"audit_{uuid.uuid4().hex}", "event_type": "import_submitted", "import_id": import_id, "actor": actor_record(actor), "timestamp": submitted_at, "outcome": "accepted", "details": {"source": source, "record_count": len(records)}}]}
+        reserved = self.store.save_import(import_document)
+        if reserved.get("submitted_at") != submitted_at:
+            if reserved.get("request_hash") != request_hash:
+                raise EventConflict("import_id is already associated with different content")
+            return self._public_import(reserved), True
+        return self._process_import(import_id, actor, resume=False), False
+
+    def resume_import(self, import_id: str, actor: Dict[str, Any]):
+        return self._process_import(import_id, actor, resume=True)
+
+    def get_import(self, import_id: str):
+        document = self.store.find_import(import_id)
+        return self._public_import(document) if document else None
+    def list_cases(self, **filters: Any) -> Dict[str, Any]:
+        return self.store.list_cases(**filters)
+
+    def assign(self, case_id: str, assignee: Optional[Dict[str, Any]], expected_version: int, actor: Dict[str, Any]) -> Dict[str, Any]:
+        with self.store._lock:
+            case = self.store.get(case_id)
+            if not case:
+                raise KeyError(case_id)
+            if case.get("status") == "closed":
+                raise ValueError("Closed investigations cannot be reassigned")
+            if int(case.get("assignment_version", 0)) != expected_version:
+                raise StateConflict("Case assignment changed since it was loaded")
+            case["owner"] = actor_record(assignee) if assignee else None
+            self._audit(case, "case_assignment_changed", actor, "assigned" if assignee else "unassigned", {
+                "assignee_id": actor_record(assignee).get("user_id") if assignee else None,
+            })
+            case["updated_at"] = utc_now()
+            return self.store.update_assignment(case_id, expected_version, {
+                "owner": case.get("owner"),
+                "audit_events": case.get("audit_events", []),
+                "updated_at": case["updated_at"],
+            })
+
+    def _transition(self, case: Dict[str, Any], next_status: str) -> None:
+        current = case.get("status")
+        if next_status not in CASE_TRANSITIONS.get(current, set()):
+            raise ValueError(f"Invalid case transition: {current} -> {next_status}")
+        case["status"] = next_status
+
+    def decide(self, case_id: str, decision: str, notes: Optional[str], actor: Dict[str, Any]) -> Dict[str, Any]:
+        if decision not in ALLOWED_DECISIONS:
+            raise ValueError(f"Invalid analyst decision: {decision}")
+        with self.store._lock:
+            case = self.store.get(case_id)
+            if not case:
+                raise KeyError(case_id)
+            expected_status = case.get("status")
+            if expected_status not in {"detected", "under_review"}:
+                raise ValueError(f"Analyst decision is not allowed while case is {case.get('status')}")
+            if decision == "true_positive" and not case.get("detection", {}).get("is_phishing"):
+                raise ValueError("A true-positive response requires a completed phishing detection")
+            if case.get("status") == "detected":
+                self._transition(case, "under_review")
+            decision_entry = {"decision_id": f"decision_{uuid.uuid4().hex}", "decision": decision, "notes": notes, "actor": actor_record(actor), "timestamp": utc_now()}
+            case.setdefault("decision_history", []).append(decision_entry)
+            if notes:
+                case.setdefault("analyst_notes", []).append({"text": notes, "actor": actor_record(actor), "timestamp": decision_entry["timestamp"]})
+            if decision == "true_positive":
+                self._transition(case, "response_pending")
+                proposed_actions = ["simulated_email_quarantine", "simulated_sender_notification"]
+                case["response"] = {"status": "proposed", "proposal_version": 1, "proposal_hash": _proposal_hash(proposed_actions), "proposed_actions": proposed_actions, "execution": None, "history": []}
+            elif decision == "false_positive":
+                self._transition(case, "closed")
+                case["response"] = {"status": "not_required", "execution": None, "history": []}
+            else:
+                case["response"] = {"status": "not_required", "execution": None, "history": []}
+            self._audit(case, "analyst_decision", actor, decision, {"decision_id": decision_entry["decision_id"]})
+            case["updated_at"] = utc_now()
+            return self.store.update_transition(case_id, expected_status, case)
+
+    def approve_response(self, case_id: str, approved: bool, actor: Dict[str, Any], notes: Optional[str] = None, expected_proposal_version: Optional[int] = None) -> Dict[str, Any]:
+        with self.store._lock:
+            case = self.store.get(case_id)
+            if not case:
+                raise KeyError(case_id)
+            expected_status = case.get("status")
+            if expected_status != "response_pending":
+                raise ValueError(f"Response approval is not allowed while case is {case.get('status')}")
+            response = case.get("response") or {}
+            proposal_version = int(response.get("proposal_version", 1))
+            proposal_hash = _proposal_hash(response.get("proposed_actions", []))
+            if expected_proposal_version is not None and expected_proposal_version != proposal_version:
+                raise StateConflict("Response proposal changed since it was loaded")
+            next_status = "response_approved" if approved else "response_rejected"
+            self._transition(case, next_status)
+            case["response"]["status"] = "approved" if approved else "rejected"
+            case["response"]["approval"] = {"approved": approved, "notes": notes, "actor": actor_record(actor), "timestamp": utc_now(), "proposal_version": proposal_version, "proposal_hash": proposal_hash}
+            case["response"]["approved_proposal_version"] = proposal_version
+            case["response"]["approved_proposal_hash"] = proposal_hash
+            self._audit(case, "response_approval", actor, "approved" if approved else "rejected", {"notes": notes})
+            case["updated_at"] = utc_now()
+            return self.store.update_transition(case_id, expected_status, case)
+
+    def execute_response(self, case_id: str, actor: Dict[str, Any]) -> Dict[str, Any]:
+        with self.store._lock:
+            case = self.store.get(case_id)
+            if not case:
+                raise KeyError(case_id)
+            expected_status = case.get("status")
+            if expected_status != "response_approved":
+                raise ValueError(f"Response execution is not allowed while case is {case.get('status')}")
+            if case.get("response", {}).get("execution"):
+                return case
+            response = case.get("response") or {}
+            current_hash = _proposal_hash(response.get("proposed_actions", []))
+            if response.get("approved_proposal_hash") != current_hash or response.get("approved_proposal_version") != response.get("proposal_version"):
+                raise StateConflict("Response proposal changed after approval; approval is invalid")
+            execution = {"execution_id": f"exec_{uuid.uuid4().hex}", "status": "simulated_completed", "execution_mode": "simulated", "actions": case.get("response", {}).get("proposed_actions", []), "actor": actor_record(actor), "timestamp": utc_now(), "real_enforcement": False}
+            self._transition(case, "response_completed")
+            case["response"]["status"] = "simulated_completed"
+            case["response"]["execution"] = execution
+            case["response"].setdefault("history", []).append(execution)
+            self._audit(case, "simulated_response_execution", actor, "simulated_completed", {"execution_id": execution["execution_id"], "execution_mode": "simulated"})
+            case["updated_at"] = utc_now()
+            return self.store.update_transition(case_id, expected_status, case)
+
+
+def get_phishing_investigation_service() -> PhishingInvestigationService:
+    return PhishingInvestigationService()

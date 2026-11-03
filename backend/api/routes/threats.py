@@ -9,18 +9,38 @@ Pipeline: Detection → Explainability → Orchestrator → Response
 
 import time
 import logging
-from typing import Optional, List
+import json
+from typing import Optional, List, Dict, Any
 from datetime import datetime, timezone
-from fastapi import APIRouter, HTTPException, Depends, Query
+from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict, field_validator
+
+try:
+    from services import phishing_investigation_service as service_module
+    from services.phishing_investigation_service import (
+        EventConflict,
+        MAX_CONTENT_LENGTH,
+        PersistenceUnavailable,
+        StateConflict,
+        get_phishing_investigation_service,
+    )
+except ImportError:
+    from backend.services import phishing_investigation_service as service_module
+    from backend.services.phishing_investigation_service import (
+        EventConflict,
+        MAX_CONTENT_LENGTH,
+        PersistenceUnavailable,
+        StateConflict,
+        get_phishing_investigation_service,
+    )
 
 logger = logging.getLogger(__name__)
 try:
-    from api.routes.auth import get_current_user
+    from api.routes.auth import get_current_user, get_user_by_email
 except ImportError:
-    from backend.api.routes.auth import get_current_user
+    from backend.api.routes.auth import get_current_user, get_user_by_email
 
 # Define request/response models
 class EmailScanRequest(BaseModel):
@@ -48,6 +68,71 @@ class PhishingReviewRequest(BaseModel):
 
 class QuickScanRequest(BaseModel):
     content: str = Field(..., min_length=1, description="Text content to analyze")
+
+
+class PhishingInvestigationRequest(BaseModel):
+    content: str = Field(..., min_length=1, max_length=MAX_CONTENT_LENGTH)
+    event_id: Optional[str] = Field(None, min_length=1, max_length=200)
+    event_time: Optional[datetime] = None
+    source: str = Field(default="analyst_api", min_length=1, max_length=128)
+    provenance: Optional[Dict[str, Any]] = None
+    email_id: Optional[str] = Field(None, max_length=200)
+    sender: Optional[str] = Field(None, max_length=512)
+    recipient: Optional[str] = Field(None, max_length=512)
+    subject: Optional[str] = Field(None, max_length=10_000)
+
+
+class EmailImportRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_record_id: str = Field(..., min_length=1, max_length=200)
+    event_time: datetime
+    sender: Optional[str] = Field(None, max_length=512)
+    recipient: Optional[str] = Field(None, max_length=512)
+    subject: Optional[str] = Field(None, max_length=10_000)
+    content: str = Field(..., min_length=1, max_length=MAX_CONTENT_LENGTH)
+    metadata: Dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("metadata")
+    @classmethod
+    def validate_metadata(cls, value):
+        if len(value) > 32 or any(len(str(key)) > 128 or len(str(item)) > 512 for key, item in value.items()):
+            raise ValueError("metadata is limited to 32 entries with bounded key/value lengths")
+        return value
+
+
+class EmailBatchImportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: str = Field("1.0", pattern=r"^1\.0$")
+    import_id: str = Field(..., min_length=1, max_length=200)
+    source: str = Field(..., min_length=1, max_length=128)
+    provenance: Dict[str, str] = Field(default_factory=dict)
+    records: List[EmailImportRecord] = Field(..., min_length=1, max_length=100)
+
+    @field_validator("provenance")
+    @classmethod
+    def validate_provenance(cls, value):
+        if len(value) > 32 or any(len(str(key)) > 128 or len(str(item)) > 512 for key, item in value.items()):
+            raise ValueError("provenance is limited to 32 bounded entries")
+        return value
+
+class AnalystDecisionRequest(BaseModel):
+    decision: str = Field(..., description="true_positive, false_positive, or needs_review")
+    notes: Optional[str] = Field(None, max_length=2_000)
+
+
+class ResponseApprovalRequest(BaseModel):
+    approved: bool
+    notes: Optional[str] = Field(None, max_length=2_000)
+    expected_proposal_version: Optional[int] = Field(None, ge=1)
+
+
+class PhishingCaseAssignmentRequest(BaseModel):
+    assignee_id: Optional[str] = Field(None, min_length=1, max_length=200)
+    expected_assignment_version: int = Field(..., ge=0)
+class InvestigationAgentStartRequest(BaseModel):
+    request_key: Optional[str] = Field(None, min_length=1, max_length=200)
 
 # Import services - Orchestrator-based architecture
 try:
@@ -92,6 +177,11 @@ except ImportError:
         get_phishing_repository = None
         get_phishing_review_service = None
 
+
+try:
+    from services.phishing_investigation_agent import get_phishing_investigation_agent
+except ImportError:
+    from backend.services.phishing_investigation_agent import get_phishing_investigation_agent
 router = APIRouter(prefix="/threats", tags=["Threat Detection"])
 
 # Import database (optional - fallback to in-memory)
@@ -340,7 +430,8 @@ def save_threat_to_database(threat_data: dict) -> Optional[str]:
 async def list_threats(
     limit: int = Query(50, le=200),
     severity: Optional[str] = None,
-    status: Optional[str] = None
+    status: Optional[str] = None,
+    current_user: dict = Depends(get_current_user),
 ):
     """
     List all detected threats.
@@ -383,7 +474,8 @@ async def list_threats(
 @router.get("/scans/list")
 async def list_scanned_emails(
     limit: int = Query(50, le=200),
-    is_phishing: Optional[bool] = None
+    is_phishing: Optional[bool] = None,
+    current_user: dict = Depends(get_current_user),
 ):
     """
     List all scanned emails from the database.
@@ -425,7 +517,7 @@ async def list_scanned_emails(
 
 
 @router.post("/scan")
-async def scan_email(request: EmailScanRequest):
+async def scan_email(request: EmailScanRequest, current_user: dict = Depends(get_current_user)):
     """
     Scan an email through the full orchestrator pipeline.
     
@@ -526,8 +618,309 @@ async def scan_email(request: EmailScanRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.post("/investigations/import", status_code=201)
+async def import_phishing_investigations(
+    http_request: Request,
+    current_user: dict = Depends(get_current_user),
+):
+    """Synchronously import bounded metadata/text-only email records into cases."""
+    if str(current_user.get("role", "user")) not in {"admin", "analyst"}:
+        raise HTTPException(status_code=403, detail="Analyst or admin role required for email import")
+    chunks = []
+    body_size = 0
+    async for chunk in http_request.stream():
+        body_size += len(chunk)
+        if body_size > service_module.MAX_IMPORT_BYTES:
+            raise HTTPException(status_code=413, detail=f"Import request exceeds {service_module.MAX_IMPORT_BYTES} bytes")
+        chunks.append(chunk)
+    body = b"".join(chunks)
+    try:
+        raw_payload = json.loads(body.decode("utf-8"))
+        request = EmailBatchImportRequest.model_validate(raw_payload)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=422, detail="Import request must be valid UTF-8 JSON") from exc
+    except Exception as exc:
+        # Pydantic error details can echo the submitted content. Keep the
+        # client-facing error actionable without returning email text.
+        raise HTTPException(status_code=422, detail="Invalid email import payload") from exc
+    try:
+        imported, idempotent = get_phishing_investigation_service().import_batch(request.model_dump(mode="json"), current_user)
+        return {"success": True, "import": imported, "idempotent": idempotent, "processing": "synchronous"}
+    except EventConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PersistenceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Email import failed") from exc
+
+@router.get("/investigations/import/{import_id}")
+async def get_phishing_import(import_id: str, current_user: dict = Depends(get_current_user)):
+    if str(current_user.get("role", "user")) not in {"admin", "analyst"}:
+        raise HTTPException(status_code=403, detail="Analyst or admin role required for import status")
+    try:
+        imported = get_phishing_investigation_service().get_import(import_id)
+    except PersistenceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if not imported:
+        raise HTTPException(status_code=404, detail="Import not found")
+    return {"success": True, "import": imported}
+
+
+@router.post("/investigations/import/{import_id}/resume", status_code=200)
+async def resume_phishing_import(import_id: str, current_user: dict = Depends(get_current_user)):
+    if str(current_user.get("role", "user")) not in {"admin", "analyst"}:
+        raise HTTPException(status_code=403, detail="Analyst or admin role required for import recovery")
+    try:
+        imported = get_phishing_investigation_service().resume_import(import_id, current_user)
+        return {"success": True, "import": imported, "processing": "synchronous_resume"}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Import not found") from exc
+    except (StateConflict, EventConflict) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PersistenceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+@router.post("/investigations", status_code=201)
+async def submit_phishing_investigation(
+    request: PhishingInvestigationRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Submit one email to the canonical detector/evidence pipeline."""
+    try:
+        service = get_phishing_investigation_service()
+        case = service.submit(request.model_dump(), current_user)
+        return {
+            "success": True,
+            "case": case,
+            "persistence": service.store.persistence_status(),
+            "idempotent": case["event"]["event_id"] == request.event_id if request.event_id else False,
+        }
+    except EventConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PersistenceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Investigation submission failed") from exc
+
+
+@router.get("/investigations")
+async def list_phishing_investigations(
+    page: int = Query(1, ge=1, le=10000),
+    page_size: int = Query(25, ge=1, le=100),
+    status: Optional[str] = Query(None, description="Comma-separated case statuses"),
+    severity: Optional[str] = Query(None),
+    assigned_to: Optional[str] = Query(None, min_length=1, max_length=200),
+    unassigned: bool = Query(False),
+    mine: bool = Query(False),
+    created_from: Optional[datetime] = Query(None),
+    created_to: Optional[datetime] = Query(None),
+    sort_by: str = Query("updated_at"),
+    sort_order: str = Query("desc"),
+    current_user: dict = Depends(get_current_user),
+):
+    """Return a bounded queue projection without email content or evidence."""
+    service = get_phishing_investigation_service()
+    statuses = None
+    if status:
+        statuses = {item.strip() for item in status.split(",") if item.strip()}
+        if not statuses or not statuses.issubset(service_module.QUEUE_STATUSES):
+            raise HTTPException(status_code=422, detail="Unsupported case status filter")
+    normalized_severity = severity.upper() if severity else None
+    if normalized_severity and normalized_severity not in service_module.QUEUE_SEVERITIES:
+        raise HTTPException(status_code=422, detail="Unsupported severity filter")
+    if assigned_to and (unassigned or mine):
+        raise HTTPException(status_code=422, detail="Assignment filters cannot be combined")
+    if unassigned and mine:
+        raise HTTPException(status_code=422, detail="My cases cannot be combined with unassigned")
+    if created_from and created_to and created_from > created_to:
+        raise HTTPException(status_code=422, detail="created_from must be before created_to")
+    if sort_by not in service_module.QUEUE_SORT_FIELDS or sort_order not in {"asc", "desc"}:
+        raise HTTPException(status_code=422, detail="Unsupported sort field or order")
+    try:
+        result = service.list_cases(
+            page=page,
+            page_size=page_size,
+            statuses=statuses,
+            severity=normalized_severity,
+            assigned_to=assigned_to,
+            unassigned=unassigned,
+            mine=current_user if mine else None,
+            created_from=created_from,
+            created_to=created_to,
+            sort_by=sort_by,
+            sort_order=sort_order,
+        )
+        return {
+            "success": True,
+            "cases": result["items"],
+            "page": page,
+            "page_size": page_size,
+            "total": result["total"],
+            "total_pages": (result["total"] + page_size - 1) // page_size,
+        }
+    except PersistenceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+def _resolve_active_assignee(assignee_id: Optional[str], current_user: dict) -> Optional[dict]:
+    if assignee_id is None:
+        return None
+    candidate = None
+    current_values = {str(current_user.get("id")), str(current_user.get("email"))}
+    if assignee_id in current_values:
+        candidate = current_user
+    elif "@" in assignee_id:
+        candidate = get_user_by_email(assignee_id)
+    elif USE_DATABASE and get_collection:
+        try:
+            candidate = get_collection("users").find_one({"id": assignee_id}, {"password_hash": 0})
+            if candidate and candidate.get("_id"):
+                candidate["id"] = str(candidate["_id"])
+        except Exception:
+            candidate = None
+    if not candidate or not candidate.get("is_active", True) or str(candidate.get("role", "user")) not in {"admin", "analyst"}:
+        raise HTTPException(status_code=422, detail="Assignee must be an active analyst or admin")
+    return candidate
+
+
+@router.post("/investigations/{case_id}/assignment")
+async def assign_phishing_investigation(
+    case_id: str,
+    request: PhishingCaseAssignmentRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Assign or unassign a case with an optimistic concurrency check."""
+    if str(current_user.get("role", "user")) not in {"admin", "analyst"}:
+        raise HTTPException(status_code=403, detail="Analyst or admin role required for assignment")
+    assignee = _resolve_active_assignee(request.assignee_id, current_user)
+    try:
+        case = get_phishing_investigation_service().assign(
+            case_id, assignee, request.expected_assignment_version, current_user
+        )
+        return {"success": True, "case": case}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Investigation not found") from exc
+    except StateConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PersistenceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/investigations/{case_id}")
+async def get_phishing_investigation(case_id: str, current_user: dict = Depends(get_current_user)):
+    """Return one persisted investigation without exposing Mongo internals."""
+    service = get_phishing_investigation_service()
+    try:
+        case = service.get(case_id)
+    except PersistenceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if not case:
+        raise HTTPException(status_code=404, detail="Investigation not found")
+    return {"success": True, "case": case}
+
+
+@router.post("/investigations/{case_id}/decision")
+async def decide_phishing_investigation(
+    case_id: str,
+    request: AnalystDecisionRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Persist analyst classification separately from response approval."""
+    try:
+        case = get_phishing_investigation_service().decide(case_id, request.decision, request.notes, current_user)
+        return {"success": True, "case": case}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Investigation not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except (StateConflict, PersistenceUnavailable) as exc:
+        raise HTTPException(status_code=409 if isinstance(exc, StateConflict) else 503, detail=str(exc)) from exc
+
+
+@router.post("/investigations/{case_id}/response/approval")
+async def approve_phishing_response(
+    case_id: str,
+    request: ResponseApprovalRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Approve or reject a safe simulated response proposal."""
+    if str(current_user.get("role", "user")) not in {"admin", "analyst"}:
+        raise HTTPException(status_code=403, detail="Analyst or admin role required for response approval")
+    try:
+        case = get_phishing_investigation_service().approve_response(case_id, request.approved, current_user, request.notes, request.expected_proposal_version)
+        return {"success": True, "case": case}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Investigation not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except (StateConflict, PersistenceUnavailable) as exc:
+        raise HTTPException(status_code=409 if isinstance(exc, StateConflict) else 503, detail=str(exc)) from exc
+
+
+@router.post("/investigations/{case_id}/response/execute")
+async def execute_phishing_response(case_id: str, current_user: dict = Depends(get_current_user)):
+    """Record completion of an explicitly approved, non-enforcing simulation."""
+    if str(current_user.get("role", "user")) not in {"admin", "analyst"}:
+        raise HTTPException(status_code=403, detail="Analyst or admin role required for response execution")
+    try:
+        case = get_phishing_investigation_service().execute_response(case_id, current_user)
+        return {"success": True, "case": case}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Investigation not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except (StateConflict, PersistenceUnavailable) as exc:
+        raise HTTPException(status_code=409 if isinstance(exc, StateConflict) else 503, detail=str(exc)) from exc
+
+
+
+@router.post("/investigations/{case_id}/assistant/runs", status_code=200)
+async def start_phishing_investigation_agent(case_id: str, request: InvestigationAgentStartRequest, current_user: dict = Depends(get_current_user)):
+    """Run the bounded read-only assistant; unavailable inference remains explicit."""
+    try:
+        agent = get_phishing_investigation_agent()
+        run = agent.start(case_id, current_user, request.request_key)
+        result = await run_in_threadpool(agent.run, run["run_id"], current_user)
+        return {"success": True, "run": result}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Investigation not found") from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except StateConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PersistenceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/investigations/assistant/runs/{run_id}")
+async def get_phishing_investigation_agent_run(run_id: str, current_user: dict = Depends(get_current_user)):
+    try:
+        return {"success": True, "run": get_phishing_investigation_agent().get(run_id, current_user)}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Assistant run not found") from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@router.post("/investigations/assistant/runs/{run_id}/cancel")
+async def cancel_phishing_investigation_agent_run(run_id: str, current_user: dict = Depends(get_current_user)):
+    try:
+        return {"success": True, "run": get_phishing_investigation_agent().cancel(run_id, current_user)}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Assistant run not found") from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except PersistenceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
 @router.post("/scan/batch")
-async def scan_emails_batch(request: EmailScanBatchRequest):
+async def scan_emails_batch(request: EmailScanBatchRequest, current_user: dict = Depends(get_current_user)):
     """
     Scan multiple emails in batch through the orchestrator pipeline.
     
@@ -580,7 +973,7 @@ async def scan_emails_batch(request: EmailScanBatchRequest):
 
 
 @router.post("/scan/respond")
-async def scan_and_respond(request: EmailScanRequest):
+async def scan_and_respond(request: EmailScanRequest, current_user: dict = Depends(get_current_user)):
     """
     [DEPRECATED] Use /scan endpoint instead.
     
@@ -588,11 +981,11 @@ async def scan_and_respond(request: EmailScanRequest):
     through the orchestrator pipeline.
     """
     # Redirect to main scan endpoint - orchestrator handles response
-    return await scan_email(request)
+    return await scan_email(request, current_user)
 
 
 @router.post("/scan/quick")
-async def quick_scan(request: QuickScanRequest):
+async def quick_scan(request: QuickScanRequest, current_user: dict = Depends(get_current_user)):
     """
     Quick detection-only scan without full pipeline.
     
@@ -621,7 +1014,7 @@ async def quick_scan(request: QuickScanRequest):
 
 
 @router.post("/scan/explain")
-async def scan_with_explanation(request: EmailScanRequest):
+async def scan_with_explanation(request: EmailScanRequest, current_user: dict = Depends(get_current_user)):
     """
     Scan with detailed explainability output.
     
@@ -977,6 +1370,7 @@ async def get_phishing_review_queue(
     limit: int = Query(50, le=200),
     status: Optional[str] = Query(None, description="Filter by review status"),
     include_reviewed: bool = Query(False, description="Include already reviewed records"),
+    current_user: dict = Depends(get_current_user),
 ):
     """Return phishing scans that need, or are ready for, analyst review."""
     if not get_phishing_review_service:
@@ -1001,7 +1395,7 @@ async def get_phishing_review_queue(
 
 
 @router.post("/phishing/review")
-async def submit_phishing_review(request: PhishingReviewRequest):
+async def submit_phishing_review(request: PhishingReviewRequest, current_user: dict = Depends(get_current_user)):
     """Persist an analyst review verdict for a phishing scan/threat."""
     if not get_phishing_review_service:
         raise HTTPException(status_code=503, detail="Phishing review service not available")
@@ -1012,7 +1406,7 @@ async def submit_phishing_review(request: PhishingReviewRequest):
             service.submit_review,
             scan_id=request.scan_id,
             verdict=request.verdict,
-            analyst=request.analyst,
+            analyst=current_user.get("email") or current_user.get("id") or "authenticated_analyst",
             notes=request.notes,
         )
         return {
@@ -1032,7 +1426,7 @@ async def submit_phishing_review(request: PhishingReviewRequest):
 # =============================================================================
 
 @router.get("/incidents")
-async def get_incidents(limit: int = Query(20, le=100)):
+async def get_incidents(limit: int = Query(20, le=100), current_user: dict = Depends(get_current_user)):
     """
     Get recent incidents from the orchestrator.
     
@@ -1052,7 +1446,7 @@ async def get_incidents(limit: int = Query(20, le=100)):
 
 
 @router.get("/incidents/{incident_id}")
-async def get_incident(incident_id: str):
+async def get_incident(incident_id: str, current_user: dict = Depends(get_current_user)):
     """
     Get details of a specific incident.
     
@@ -1074,7 +1468,7 @@ async def get_incident(incident_id: str):
 
 
 @router.patch("/incidents/{incident_id}/state")
-async def update_incident_state(incident_id: str, new_state: str):
+async def update_incident_state(incident_id: str, new_state: str, current_user: dict = Depends(get_current_user)):
     """
     Update an incident's lifecycle state.
     
@@ -1104,7 +1498,7 @@ async def update_incident_state(incident_id: str, new_state: str):
 
 
 @router.get("/{threat_id}")
-async def get_threat_details(threat_id: str):
+async def get_threat_details(threat_id: str, current_user: dict = Depends(get_current_user)):
     """
     Get detailed information about a specific threat.
     """

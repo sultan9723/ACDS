@@ -6,12 +6,18 @@ Now supports PDF incident reports generated during threat detection.
 """
 
 import os
+from pathlib import Path
 from typing import Optional
 from datetime import datetime, timezone, timedelta
 from enum import Enum
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+
+try:
+    from api.routes.auth import get_current_user
+except ImportError:
+    from backend.api.routes.auth import get_current_user
 
 # Local model definitions
 class ReportType(str, Enum):
@@ -48,6 +54,45 @@ except ImportError:
         get_incident_report_generator = None
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
+
+
+async def get_report_user(current_user: dict = Depends(get_current_user)):
+    if str(current_user.get("role", "user")) not in {"admin", "analyst"}:
+        raise HTTPException(status_code=403, detail="Analyst or admin role required for report access")
+    return current_user
+
+
+def _authorized_report_path(generator, report_id: str) -> tuple[dict, str]:
+    report = generator.get_report_by_id(report_id)
+    if not report or not report.get("report_id") or not report.get("threat_id"):
+        raise HTTPException(status_code=404, detail="Incident report not found")
+    filepath = report.get("filepath")
+    root = Path(generator.reports_dir).resolve()
+    if not filepath:
+        raise HTTPException(status_code=404, detail="Report file not found")
+    candidate = Path(filepath).resolve()
+    if root not in candidate.parents or candidate.name != str(report.get("filename") or ""):
+        raise HTTPException(status_code=404, detail="Report file not found")
+    return report, str(candidate)
+
+
+def _assert_report_writes_allowed(generator) -> None:
+    try:
+        try:
+            from database.connection import get_collection
+            from services.phishing_backup_restore import BackupError, assert_writes_allowed
+        except ImportError:
+            from backend.database.connection import get_collection
+            from backend.services.phishing_backup_restore import BackupError, assert_writes_allowed
+        collection = get_collection("incident_reports")
+        if collection is not None:
+            assert_writes_allowed(collection)
+    except BackupError as exc:
+        raise HTTPException(status_code=423, detail="Report writes are temporarily quiesced") from exc
+    except Exception:
+        # Local/degraded report-only operation retains its prior behavior when
+        # no Mongo collection is available; the durable path is gated above.
+        return
 
 # Initialize report agent
 report_agent = ReportGenerationAgent() if ReportGenerationAgent else None
@@ -133,7 +178,8 @@ async def get_report_types():
 @router.get("/incidents")
 async def get_incident_reports(
     limit: int = Query(50, le=100),
-    severity: Optional[str] = None
+    severity: Optional[str] = None,
+    current_user: dict = Depends(get_report_user),
 ):
     """
     Get list of generated PDF incident reports.
@@ -165,12 +211,12 @@ async def get_incident_reports(
 
 
 @router.get("/incidents/{report_id}")
-async def get_incident_report(report_id: str):
+async def get_incident_report(report_id: str, current_user: dict = Depends(get_report_user)):
     """Get metadata for a specific incident report."""
     try:
         if get_incident_report_generator:
             generator = get_incident_report_generator()
-            report = generator.get_report_by_id(report_id)
+            report, _ = _authorized_report_path(generator, report_id)
             
             if report:
                 return {
@@ -188,7 +234,7 @@ async def get_incident_report(report_id: str):
 
 
 @router.get("/incidents/{report_id}/download")
-async def download_incident_report(report_id: str):
+async def download_incident_report(report_id: str, current_user: dict = Depends(get_report_user)):
     """
     Download a PDF incident report.
     Returns the actual PDF file for download.
@@ -196,10 +242,10 @@ async def download_incident_report(report_id: str):
     try:
         if get_incident_report_generator:
             generator = get_incident_report_generator()
-            filepath = generator.get_report_filepath(report_id)
+            _, filepath = _authorized_report_path(generator, report_id)
             
             if filepath and os.path.exists(filepath):
-                filename = os.path.basename(filepath)
+                filename = Path(filepath).name
                 return FileResponse(
                     path=filepath,
                     media_type="application/pdf",
@@ -219,12 +265,13 @@ async def download_incident_report(report_id: str):
 
 
 @router.delete("/incidents/{report_id}")
-async def delete_incident_report(report_id: str):
+async def delete_incident_report(report_id: str, current_user: dict = Depends(get_report_user)):
     """Delete an incident report."""
     try:
         if get_incident_report_generator:
             generator = get_incident_report_generator()
-            filepath = generator.get_report_filepath(report_id)
+            _, filepath = _authorized_report_path(generator, report_id)
+            _assert_report_writes_allowed(generator)
             
             if filepath and os.path.exists(filepath):
                 os.remove(filepath)
@@ -257,35 +304,37 @@ async def delete_incident_report(report_id: str):
 @router.get("/list")
 async def get_reports_list(
     report_type: Optional[str] = None,
-    limit: int = Query(20, le=100)
+    limit: int = Query(20, le=100),
+    current_user: dict = Depends(get_report_user),
 ):
     """Get list of previously generated reports."""
     # Redirect to incident reports
-    return await get_incident_reports(limit=limit)
+    return await get_incident_reports(limit=limit, current_user=current_user)
 
 
 @router.get("/detail/{report_id}")
-async def get_report(report_id: str):
+async def get_report(report_id: str, current_user: dict = Depends(get_report_user)):
     """Get a specific report by ID."""
-    return await get_incident_report(report_id)
+    return await get_incident_report(report_id, current_user=current_user)
 
 
 @router.get("/detail/{report_id}/export")
 async def export_report(
     report_id: str,
-    format: str = Query("pdf", regex="^(json|pdf|html|txt)$")
+    format: str = Query("pdf", regex="^(json|pdf|html|txt)$"),
+    current_user: dict = Depends(get_report_user),
 ):
     """
     Export a report in the specified format.
     For PDF incident reports, use /incidents/{report_id}/download
     """
     if format == "pdf":
-        return await download_incident_report(report_id)
+        return await download_incident_report(report_id, current_user=current_user)
     else:
         # For other formats, get the report metadata
         if get_incident_report_generator:
             generator = get_incident_report_generator()
-            report = generator.get_report_by_id(report_id)
+            report, _ = _authorized_report_path(generator, report_id)
             if report:
                 return {
                     "success": True,
@@ -296,9 +345,9 @@ async def export_report(
 
 
 @router.delete("/detail/{report_id}")
-async def delete_report(report_id: str):
+async def delete_report(report_id: str, current_user: dict = Depends(get_report_user)):
     """Delete a report."""
-    return await delete_incident_report(report_id)
+    return await delete_incident_report(report_id, current_user=current_user)
 
 
 def _get_threat_data(start_date: datetime, end_date: datetime) -> dict:

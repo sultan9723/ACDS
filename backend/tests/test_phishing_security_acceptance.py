@@ -1,0 +1,140 @@
+"""Focused security acceptance for the authenticated phishing SOC slice."""
+
+from pathlib import Path
+from datetime import datetime, timedelta, timezone
+
+import pytest
+import jwt
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from api.routes import auth as auth_routes
+from api.routes import reports, threats
+from main import app
+from services import phishing_investigation_service as investigation_module
+from services.incident_report_generator import IncidentReportGenerator
+
+
+def _actor(role="admin"):
+    return {"id": f"{role}-security", "email": f"{role}@security.test", "role": role, "is_active": True}
+
+
+@pytest.fixture()
+def isolated_service(tmp_path, monkeypatch):
+    monkeypatch.setattr(investigation_module, "get_collection", None)
+    store = investigation_module.PhishingInvestigationStore(str(tmp_path / "cases.json"), persistence_mode="local")
+    orchestrator_type = type("Orchestrator", (), {
+        "detection_agent": type("Detector", (), {"VERSION": "security-test"})(),
+        "process_email": lambda self, content, email_id, include_response=False: {"pipeline_results": {"detection": {"status": "completed", "is_phishing": True, "confidence": 0.9, "risk_score": 90, "severity": "HIGH", "model_used": False}, "explainability": {"evidence": ["synthetic indicator"], "explanation": "synthetic"}}},
+    })
+    service = investigation_module.PhishingInvestigationService(store=store, orchestrator_factory=orchestrator_type)
+    monkeypatch.setattr(threats, "get_phishing_investigation_service", lambda: service)
+    return service
+
+
+class StreamOnlyRequest:
+    """Request double with no Content-Length header; only stream() exists."""
+
+    def __init__(self, chunks):
+        self.chunks = chunks
+
+    async def stream(self):
+        for chunk in self.chunks:
+            yield chunk
+
+
+def test_import_limit_is_enforced_while_streaming_without_content_length(monkeypatch):
+    request = StreamOnlyRequest([b"{" + b"x" * (investigation_module.MAX_IMPORT_BYTES + 1)])
+    with pytest.raises(HTTPException) as error:
+        import asyncio
+        asyncio.run(threats.import_phishing_investigations(request, _actor("admin")))
+    assert error.value.status_code == 413
+
+
+def test_missing_invalid_expired_and_inactive_tokens_are_rejected(monkeypatch):
+    monkeypatch.setattr(auth_routes, "USE_DATABASE", False)
+    auth_routes.users_db.clear()
+    client = TestClient(app)
+    try:
+        assert client.get("/api/v1/threats/investigations").status_code == 401
+        assert client.get("/api/v1/threats/investigations", headers={"Authorization": "Bearer invalid"}).status_code == 401
+        expired = jwt.encode({"email": "expired@security.test", "exp": datetime.now(timezone.utc) - timedelta(minutes=1)}, auth_routes.JWT_SECRET_KEY, algorithm=auth_routes.JWT_ALGORITHM)
+        assert client.get("/api/v1/threats/investigations", headers={"Authorization": f"Bearer {expired}"}).status_code == 401
+        auth_routes.users_db["inactive@security.test"] = {"id": "inactive", "email": "inactive@security.test", "role": "analyst", "is_active": False}
+        token, _, _ = auth_routes.create_token("inactive", "inactive@security.test", "analyst")
+        assert client.get("/api/v1/threats/investigations", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+    finally:
+        auth_routes.users_db.clear()
+
+
+def test_token_actor_fields_cannot_override_authenticated_identity(isolated_service):
+    app.dependency_overrides[threats.get_current_user] = lambda: _actor("analyst")
+    try:
+        response = TestClient(app).post(
+            "/api/v1/threats/investigations",
+            json={"event_id": "security-actor", "content": "verify account", "actor": {"id": "forged-admin"}, "role": "admin"},
+        )
+        assert response.status_code == 201, response.text
+        assert response.json()["case"]["owner"]["user_id"] == "analyst-security"
+        assert response.json()["case"]["owner"]["role"] == "analyst"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_single_org_shared_case_read_but_restricted_operations(isolated_service):
+    """The one-organization boundary shares case visibility, not operations."""
+    app.dependency_overrides[threats.get_current_user] = lambda: _actor("user")
+    client = TestClient(app)
+    try:
+        created = client.post("/api/v1/threats/investigations", json={"event_id": "security-role", "content": "synthetic"})
+        assert created.status_code == 201, created.text
+        case_id = created.json()["case"]["case_id"]
+        assert client.get("/api/v1/threats/investigations").status_code == 200
+        assert client.get(f"/api/v1/threats/investigations/{case_id}").status_code == 200
+        assert client.post("/api/v1/threats/investigations/import", json={"schema_version": "1.0", "source": "synthetic", "records": []}).status_code == 403
+        assert client.post(f"/api/v1/threats/investigations/{case_id}/assignment", json={"assignee_id": "analyst-security", "expected_assignment_version": 0}).status_code == 403
+        assert client.post(f"/api/v1/threats/investigations/{case_id}/response/approval", json={"approved": True}).status_code == 403
+        assert client.post(f"/api/v1/threats/investigations/{case_id}/response/execute").status_code == 403
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_approval_binds_to_proposal_hash_and_version(isolated_service):
+    app.dependency_overrides[threats.get_current_user] = lambda: _actor("analyst")
+    client = TestClient(app)
+    try:
+        created = client.post("/api/v1/threats/investigations", json={"event_id": "security-proposal", "content": "verify account"}).json()["case"]
+        decision_response = client.post(f"/api/v1/threats/investigations/{created['case_id']}/decision", json={"decision": "true_positive"})
+        assert decision_response.status_code == 200, decision_response.text
+        decided = decision_response.json()["case"]
+        version = decided["response"]["proposal_version"]
+        approved = client.post(f"/api/v1/threats/investigations/{created['case_id']}/response/approval", json={"approved": True, "expected_proposal_version": version})
+        assert approved.status_code == 200, approved.text
+
+        stored = isolated_service.store._read_local()
+        stored["cases"][0]["response"]["proposed_actions"].append("changed_after_approval")
+        isolated_service.store._write_local(stored)
+        execution = client.post(f"/api/v1/threats/investigations/{created['case_id']}/response/execute")
+        assert execution.status_code == 409
+        assert "proposal changed" in execution.json()["detail"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_report_download_requires_role_and_stays_inside_report_root(tmp_path, monkeypatch):
+    generator = IncidentReportGenerator(str(tmp_path / "reports"))
+    report_file = Path(generator.reports_dir) / "incident_report_security.pdf"
+    report_file.write_bytes(b"%PDF-1.4 synthetic")
+    generator._reports_metadata = [{"report_id": "report-security", "threat_id": "case-security", "filename": report_file.name, "filepath": str(report_file)}]
+    monkeypatch.setattr(reports, "get_incident_report_generator", lambda: generator)
+    client = TestClient(app)
+    try:
+        assert client.get("/api/v1/reports/incidents/report-security/download").status_code == 401
+        app.dependency_overrides[reports.get_current_user] = lambda: _actor("user")
+        assert client.get("/api/v1/reports/incidents/report-security/download").status_code == 403
+        app.dependency_overrides[reports.get_current_user] = lambda: _actor("analyst")
+        assert client.get("/api/v1/reports/incidents/report-security/download").status_code == 200
+        generator._reports_metadata[0]["filepath"] = str(tmp_path / "outside.pdf")
+        assert client.get("/api/v1/reports/incidents/report-security/download").status_code == 404
+    finally:
+        app.dependency_overrides.clear()
