@@ -459,8 +459,11 @@ class PhishingInvestigationStore:
                 collection = self._require_collection(COLLECTION)
                 self._assert_writes_allowed(collection)
                 try:
-                    collection.create_index("case_id", unique=True)
-                    collection.create_index("event.event_id", unique=True)
+                    # Match the names owned by migration v012. Recreating an
+                    # equivalent index under Mongo's generated name raises
+                    # IndexOptionsConflict on a fresh installed database.
+                    collection.create_index("case_id", unique=True, name="investigation_case_id")
+                    collection.create_index("event.event_id", unique=True, name="investigation_event_id")
                     collection.insert_one(copy.deepcopy(case))
                 except DuplicateKeyError:
                     existing = self.find_by_event(case["event"]["event_id"])
