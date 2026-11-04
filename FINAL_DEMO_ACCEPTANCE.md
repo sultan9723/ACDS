@@ -148,7 +148,7 @@ The earlier disk-exhausted checkpoint API result remains inconclusive and is not
 
 ## Release-candidate reproducibility addendum — 2026-11-04
 
-The corrected candidate remains `9a922ddfc1f9f9845f5d92e4a2c3db3431a39890` plus the scoped uncommitted report fixes before the checkpoint commit. `requirements-lock.txt` now records 99 exact packages resolved from the isolated Python 3.12.0 Windows x86_64 environment; the lock comparison had zero mismatches and `pip check` reported no broken requirements. The lock is not evidence for Linux or Docker compatibility.
+The corrected candidate is `0eb26f393b4d3f88bd928421657313239d303adf` plus the later Docker-alignment changes. `requirements-lock.txt` now records 99 Python 3.12 Linux x86_64 candidate pins; metadata-only Linux resolution completed with exit code 0. The existing Windows venv reported no broken requirements, but Docker wheel installation and runtime remain unverified.
 
 The saved phishing model loaded and performed direct synthetic inference with `model_used=true`; the local investigation assistant/model evaluation remains deferred. The generated report was downloaded with a matching case association and `%PDF-` header, but field extraction and visual rendering remain **unverified** because no PDF extraction/rendering tool was available. Browser acceptance remains open, Docker remains unverified, and this document does not declare production readiness.
 
@@ -156,4 +156,4 @@ The saved phishing model loaded and performed direct synthetic inference with `m
 
 Docker compatibility was checked for release candidate `0eb26f393b4d3f88bd928421657313239d303adf`. C: had 10.96 GB free. The Docker CLI was present, but the bounded `docker version` probe timed out after five seconds and `com.docker.service` was stopped. No isolated Compose project, build, container, volume, or existing service was touched. See [SOC_DOCKER_ACCEPTANCE.md](SOC_DOCKER_ACCEPTANCE.md). Docker/Linux workflow acceptance remains **BLOCKED**.
 
-For checklist classification, the browser walkthrough is **user-reported complete, not agent-observed**. PDF association/download and `%PDF-` header checks are confirmed; PDF text-field extraction and visual inspection remain unverified. Actual-model evaluation remains deferred.
+For checklist classification, the browser walkthrough is **user-reported complete, not agent-observed**. PDF association/download and `%PDF-` header checks are confirmed; PDF text-field extraction and visual inspection remain unverified. Actual-model evaluation remains deferred. Docker/Linux dependency metadata resolution now passes for the Python 3.12 pinned lock, but Linux wheel installation, image startup, and workflow acceptance remain blocked by the stopped Docker Engine.

@@ -1,4 +1,4 @@
-FROM python:3.10-slim
+FROM python:3.12-slim
 
 # Avoids Python writing .pyc files
 ENV PYTHONDONTWRITEBYTECODE 1
@@ -7,8 +7,8 @@ ENV PYTHONUNBUFFERED 1
 WORKDIR /app
 
 # requirements.txt is at project root (build context .)
-COPY requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements-lock.txt /app/requirements-lock.txt
+RUN pip install --no-cache-dir -r requirements-lock.txt
 
 # copy backend source from context's backend folder
 COPY ./backend /app

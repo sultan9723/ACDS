@@ -24,9 +24,9 @@ Without `JWT_SECRET_KEY`, import failed with the expected minimum-length configu
 
 ## Dependency set
 
-The supported install inputs are the committed `requirements.txt`/`pyproject.toml` constraints, the new `requirements-lock.txt`, and the committed frontend lockfile. The lock is a Windows x86_64/Python 3.12 host resolution; it does not establish Linux or Docker compatibility. The existing isolated venv was reused; no global packages were changed.
+The supported install inputs are the committed `requirements.txt`/`pyproject.toml` constraints, the Python 3.12 Linux x86_64 release-candidate `requirements-lock.txt`, and the committed frontend lockfile. The existing isolated Windows venv was reused; no global packages were changed. Docker wheel installation remains unverified.
 
-Python version: 3.12.0 on Windows-11 x86_64 (`AMD64`). Node.js: v24.16.0. npm: 11.13.0. Resolved versions:
+Python version: 3.12.0 target for Linux x86_64; host validation environment was Windows-11 x86_64 (`AMD64`). Node.js: v24.16.0. npm: 11.13.0. Candidate versions:
 
 ```text
 fastapi==0.162.0
@@ -36,15 +36,15 @@ bcrypt==4.3.0
 pymongo==4.19.0
 motor==3.7.1
 httpx==0.28.1
-scikit-learn==1.9.1
-numpy==2.5.4
-pandas==3.1.0
+scikit-learn==1.7.2
+numpy==2.2.6
+pandas==2.3.2
 joblib==1.6.0
 pytest==9.2.0
 pytest-asyncio==1.4.1.post1
 ```
 
-The complete exact set is committed in `requirements-lock.txt` (99 entries). It was reconciled against the isolated environment without freezing unrelated global packages.
+The complete exact candidate set is committed in `requirements-lock.txt` (99 entries). It was reconciled against Linux CPython 3.12 package metadata without freezing unrelated global packages.
 
 Exact checks:
 
@@ -54,9 +54,9 @@ $py='C:\ACDS-checkpoint-ed93c58\.venv\Scripts\python.exe'
 & $py -c "import importlib.metadata as m; from pathlib import Path; lock={}; [lock.__setitem__(line.split('==',1)[0].lower(),line.split('==',1)[1]) for line in Path('requirements-lock.txt').read_text().splitlines() if line and not line.startswith('#') and '==' in line]; print('LOCK_ENTRIES='+str(len(lock))); print('LOCK_MISMATCHES='+repr([(k,v,m.version(k)) for k,v in lock.items() if m.version(k)!=v]))"
 ```
 
-Result: `No broken requirements found.` Lock comparison against `importlib.metadata` reported `LOCK_ENTRIES=99` and `LOCK_MISMATCHES=[]`. The clean environment can differ because the project manifests are range constraints; the lock records the validated Windows resolution. The saved model was trained with scikit-learn 1.7.2 and loads under 1.9.1 with compatibility warnings. This is a compatibility observation, not a recommendation to blindly upgrade or downgrade.
+Result in the existing Windows venv: `No broken requirements found.` That venv comparison is historical and no longer represents the Linux candidate pins. A metadata-only Linux CPython 3.12 resolver completed with exit code 0 for all 99 candidate pins. The saved model was trained with scikit-learn 1.7.2; the Linux candidate pins that version. This is dependency metadata evidence, not proof of image installation or runtime inference.
 
-Dependency resolution is therefore verified against the recorded isolated set, not by changing the running application environment. The lock should be used with the supported Python 3.12 Windows host procedure; Linux/Docker installation remains unverified.
+Dependency resolution is verified at Linux metadata level without changing the running application environment. Linux wheel installation, image startup, and Docker workflow acceptance remain unverified because the Docker Engine is stopped.
 
 Frontend install/build:
 

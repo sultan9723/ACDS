@@ -15,20 +15,21 @@ threshold.
 
 Inspected without reading README files:
 
-- `backend/Dockerfile` uses `python:3.10-slim`, copies `requirements.txt`,
-  and does not install `requirements-lock.txt`.
+- `backend/Dockerfile` now uses `python:3.12-slim` and installs the pinned
+  `requirements-lock.txt`.
 - `docker-compose.yml` uses fixed container names (`acds-backend`,
   `acds-mongo`, `acds-mongo-express`), fixed host ports 8000, 27017, and
   8081, and the named `mongodata` volume. These defaults cannot be used for
   an isolated project without an explicit override of names, ports, and
   volumes.
-- The committed `requirements-lock.txt` is a Windows x86_64/Python 3.12
-  resolution. It is not evidence of Linux compatibility. The Docker image
-  currently resolves the range-based `requirements.txt` under Python 3.10.
+- The committed `requirements-lock.txt` is now documented as the Python 3.12
+  Linux x86_64 release-candidate set. It was adjusted after targeted
+  manylinux CPython 3.12 artifact checks; complete Docker installation and
+  `pip check` remain unverified because the engine is unavailable.
 - The Dockerfile copies `backend`, including the saved phishing model path,
   but model loading in a Linux image was not tested.
 
-## Bounded engine probe
+## Dependency alignment and bounded engine probe
 
 Commands:
 
@@ -40,6 +41,22 @@ docker version --format '{{.Server.Version}}'
 Result: `docker.exe` was present at `C:\Program Files\Docker\Docker\resources\bin\docker.exe`,
 but the Docker server probe was bounded to 5 seconds and timed out without a
 server response. The Windows `com.docker.service` status was `Stopped`.
+
+The targeted Linux artifact check used:
+
+```powershell
+$py='C:\ACDS-checkpoint-ed93c58\.venv\Scripts\python.exe'
+& $py -m pip download --no-deps --only-binary=:all: `
+  --platform manylinux_2_17_x86_64 --python-version 3.12 `
+  --implementation cp --abi cp312 --dest F:\acds-linux-wheelcheck-20261104 `
+  -r requirements-lock.txt
+```
+
+The metadata-only Linux resolver completed successfully with exit code 0 and
+listed all 99 pinned packages for installation. It did not install anything
+into the project or global environment. The earlier wheel-download attempts
+exposed and led to correction of the incompatible pins recorded in the
+handoff; actual wheel installation remains unverified.
 
 No Compose project, image build, container, volume, or isolated database was
 created. Consequently, all container runtime checks are **BLOCKED**, not
@@ -68,7 +85,8 @@ application database.
 | Disk safety | PASS | 10.96 GB free; no new build/test writes after probe |
 | Docker CLI present | PASS | `docker.exe` resolved |
 | Docker Engine reachable | BLOCKED | 5-second `docker version` timeout; service stopped |
-| Linux dependency lock | BLOCKED | Windows lock only; Docker build unavailable |
+| Linux dependency resolution | PASS (metadata only) | `pip install --dry-run --ignore-installed --no-deps --only-binary=:all:` completed with exit code 0 for all 99 pins |
+| Linux wheel installation | BLOCKED | Docker Engine unavailable; no Linux environment installed |
 | Docker phishing workflow | BLOCKED | No isolated containers started |
 | Docker persistence/reload | BLOCKED | No isolated backend available |
 | Browser walkthrough | USER-REPORTED COMPLETE / NOT AGENT-OBSERVED | No browser automation performed |
@@ -81,4 +99,3 @@ Start Docker Engine through the normal operator-controlled Windows path, then
 rerun this acceptance with a separate Compose project and explicit resource
 overrides. Do not infer Linux or Docker compatibility from the Windows lock,
 host API workflow, or prior Mongo tests.
-
