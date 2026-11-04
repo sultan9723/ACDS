@@ -247,3 +247,29 @@ The selector ignores the dedicated Mongo integration directory, but still
 runs deterministic integration-style files under module directories; those
 do not require external Mongo. No Docker, model runtime, application
 restart, or external service was used.
+
+## Four-module PDF content acceptance — 2026-11-04
+
+Saved pytest output reconciles as `193 collected` plus one collection-level
+skip (`backend/tests/test_data_loader.py::TestDataLoader` has a constructor)
+= 194 accounted items, matching `181 passed + 13 runtime skips`. The runtime
+skips were the live-server and opt-in local-model cases recorded above.
+
+Focused command:
+
+```powershell
+$env:PYTHONPATH='backend'; $env:PYTHONDONTWRITEBYTECODE='1'; $env:PYTHONIOENCODING='utf-8'; $env:JWT_SECRET_KEY='verification-secret-32-characters-not-used'; python -u -m pytest -q --tb=short -p no:cacheprovider backend/tests/test_four_module_pdf_content.py
+```
+
+Result: **2 passed, 1 warning, exit 0, 6.30s**. Isolated synthetic phishing,
+credential-stuffing, ransomware, and malware cases were checked through the
+shared generator and persisted local case/service path for case/module/source/
+event association, detector mode, evidence, analyst decision, response state,
+snapshot version, and explicit non-enforcement wording. A `SUPERSECRET` marker
+was absent. Generated PDFs stayed in pytest temporary directories.
+
+Text verification: **PASS for this focused regression** using a stdlib decoder
+for ReportLab ASCII85/Flate streams. Independent PDF extractors and renderers
+were unavailable, so visual layout/readability is **UNVERIFIED**. Docker,
+browser, detector-effectiveness, restart/crash-recovery, and local-model
+evaluation remain unverified/deferred.

@@ -1044,10 +1044,17 @@ class PhishingInvestigationService:
                 event = case.get("event") or {}
                 threat_data = {
                     "threat_id": case_id,
+                    "case_id": case_id,
+                    "module": case.get("case_type", "phishing"),
                     "type": "malware" if is_malware else "ransomware" if is_ransomware else "credential_stuffing" if is_credential else "phishing",
                     "severity": detection.get("severity", "UNKNOWN"),
                     "confidence": detection.get("confidence", 0),
                     "status": case.get("status"),
+                    "case_version": case_version,
+                    "analyst_decision": ((case.get("decision_history") or [{}])[-1].get("decision") or "Not recorded"),
+                    "response_status": (case.get("response") or {}).get("status", "not_proposed"),
+                    "source": (event.get("provenance") or {}).get("source") or event.get("source") or "Synthetic/recorded event",
+                    "event_id": event.get("event_id"),
                     "email_subject": event.get("subject"),
                     "email_sender": event.get("sender"),
                     "email_preview": event.get("content", "")[:500],

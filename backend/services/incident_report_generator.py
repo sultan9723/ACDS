@@ -199,7 +199,8 @@ class IncidentReportGenerator:
                 detection_result=detection_result,
                 explainability_result=explainability_result,
                 response_result=response_result,
-                report_result=report_result
+                report_result=report_result,
+                report_context=threat_data,
             )
             
             # Create report metadata
@@ -334,8 +335,10 @@ class IncidentReportGenerator:
         response_result: Dict,
         report_result: Dict,
         action_records: Optional[List[Dict[str, Any]]] = None,
+        report_context: Optional[Dict[str, Any]] = None,
     ):
         """Create a professionally structured PDF report file."""
+        report_context = report_context or {}
         doc = SimpleDocTemplate(filepath, pagesize=letter, topMargin=0.5*inch, bottomMargin=0.5*inch)
         styles = getSampleStyleSheet()
         story = []
@@ -393,13 +396,20 @@ class IncidentReportGenerator:
         
         # Report Info Box - Clean and Professional
         report_info = [
-            ["Report ID:", report_id],
-            ["Threat ID:", threat_id],
-            ["Detection Date:", detection_date],
-            ["Detection Time:", detection_time],
-            ["Report Generated:", datetime.now(timezone.utc).strftime("%B %d, %Y at %H:%M:%S UTC")],
-            ["Status:", status.title()]
-        ]
+                ["Report ID:", report_id],
+                ["Threat ID:", threat_id],
+                ["Case ID:", report_context.get("case_id", threat_id)],
+                ["Module:", report_context.get("module", threat_type)],
+                ["Source:", report_context.get("source", "Synthetic/recorded event")],
+                ["Event ID:", report_context.get("event_id", "N/A")],
+                ["Detection Date:", detection_date],
+                ["Detection Time:", detection_time],
+                ["Report Generated:", datetime.now(timezone.utc).strftime("%B %d, %Y at %H:%M:%S UTC")],
+                ["Snapshot Version:", report_context.get("case_version", "N/A")],
+                ["Analyst Decision:", report_context.get("analyst_decision", "Not recorded")],
+                ["Response State:", report_context.get("response_status", response_result.get("status", "Not recorded"))],
+                ["Status:", status.title()]
+            ]
         if response_result.get("run_id") or response_result.get("scenario_id"):
             report_info.extend([
                 ["Demo Run ID:", response_result.get("run_id", "N/A")],
@@ -434,6 +444,21 @@ class IncidentReportGenerator:
                 conf_display,
             ],
         ]
+
+        raw_detection_mode = (
+            detection_result.get("mode")
+            or detection_result.get("detection_mode")
+            or detection_result.get("model_used")
+            or "unavailable"
+        )
+        detection_mode = str(raw_detection_mode)
+        if detection_mode in {"rule_based", "heuristic", "fallback_rule_based"}:
+            detection_mode = f"Heuristic ({detection_mode})"
+        elif detection_mode in {"ml_model", "model", "trained_model"}:
+            detection_mode = f"Trained model ({detection_mode})"
+        else:
+            detection_mode = detection_mode.replace("_", " ")
+        threat_data.append(["Detection Mode:", detection_mode])
         
         # Add type-specific fields
         if threat_type == "Phishing":
@@ -568,7 +593,7 @@ class IncidentReportGenerator:
                     action_name = str(action).replace("_", " ").title()
                     actions_display.append([action_name, "Unknown (legacy record)"])
         if actions_display:
-            story.append(Paragraph(f"<i>Actions executed at: {action_time}</i>", 
+            story.append(Paragraph(f"<i>Recorded response actions at: {action_time}; execution mode is shown below and does not imply real enforcement.</i>",
                                  ParagraphStyle('ActionTime', parent=normal_style, fontSize=9, textColor=colors.gray)))
             story.append(Spacer(1, 0.1 * inch))
             
@@ -586,7 +611,7 @@ class IncidentReportGenerator:
             ]))
             story.append(actions_table)
         else:
-            story.append(Paragraph("Alert generated and logged for security team review.", normal_style))
+            story.append(Paragraph("No response was executed; recommendations only. No real enforcement was performed. Alert generated and logged for security team review.", normal_style))
         
         story.append(Spacer(1, 0.3 * inch))
         

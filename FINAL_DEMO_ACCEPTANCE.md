@@ -342,3 +342,29 @@ ransomware test status printing; they were not product assertion failures or
 execution hangs. `pip check` remains a host-environment **FAIL** due to
 unrelated global package conflicts and is not being repaired here. Lockfile
 alignment and Docker/Linux installation remain unverified.
+
+## Four-module PDF content acceptance — 2026-11-04
+
+Saved pytest output reconciles as `193 collected` plus one collection-level
+skip (`TestDataLoader` has a constructor) = 194 accounted items, matching
+`181 passed + 13 runtime skips`. The 13 runtime skips were the unconfigured
+live-server module and twelve explicit local-model opt-in cases.
+
+Focused command:
+
+```powershell
+$env:PYTHONPATH='backend'; $env:PYTHONDONTWRITEBYTECODE='1'; $env:PYTHONIOENCODING='utf-8'; $env:JWT_SECRET_KEY='verification-secret-32-characters-not-used'; python -u -m pytest -q --tb=short -p no:cacheprovider backend/tests/test_four_module_pdf_content.py
+```
+
+Result: **2 passed, 1 warning, exit 0, 6.30s**. Synthetic records for all
+four modules passed shared-generator and persisted-case checks for association,
+actual mode, evidence, analyst decision, response state, snapshot, and
+simulated/recommended/logged wording. No credential or unrelated marker content
+appeared.
+
+Text status: **PASS for the focused regression** using a stdlib ReportLab
+stream decoder. Independent PDF extraction tools were unavailable. Visual
+status: **UNVERIFIED** because no renderer was available; clipping, wrapping,
+pagination, and readability were not claimed. Docker, browser,
+detector-effectiveness, and actual local-model evaluation remain blocked or
+deferred as previously recorded.
