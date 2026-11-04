@@ -327,3 +327,18 @@ loading inside the image, four-module container workflow, isolated container
 restart, and Docker backup/restore remain unverified. Browser acceptance stays
 user-reported, not agent-observed; PDF visual/text extraction and actual-model
 evaluation remain unverified/deferred. Legacy backup exclusions remain open.
+
+## Conclusive backend suite addendum — 2026-11-04
+
+Using `C:\Users\DELL\AppData\Local\Programs\Python\Python312\python.exe`
+(Python 3.12.0) with UTF-8 output, the intended host suite passed **181
+tests**, skipped **13**, emitted **14 warnings**, and exited 0 in 16.83
+seconds. Collection completed in 5.26 seconds. The skips were one
+unconfigured live-server module and twelve explicitly opt-in local-model
+cases without a loopback inference endpoint.
+
+The earlier three failures were Windows cp1252 encoding errors in legacy
+ransomware test status printing; they were not product assertion failures or
+execution hangs. `pip check` remains a host-environment **FAIL** due to
+unrelated global package conflicts and is not being repaired here. Lockfile
+alignment and Docker/Linux installation remain unverified.

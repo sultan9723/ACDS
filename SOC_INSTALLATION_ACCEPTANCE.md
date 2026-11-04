@@ -184,3 +184,66 @@ Current read-only preflight evidence:
 The exact Docker validation, four-module workflow, isolated backend restart,
 backup/restore, and matching-PDF checks remain runtime gates. Browser
 acceptance remains blocked and actual-model evaluation remains deferred.
+
+## Conclusive host backend verification — 2026-11-04
+
+The verification executable was:
+
+```text
+C:\Users\DELL\AppData\Local\Programs\Python\Python312\python.exe
+Python 3.12.0
+```
+
+Installed versions used by the test run:
+
+```text
+fastapi 0.104.1; httpx 0.27.2; bcrypt 4.3.0; passlib 1.7.4;
+pymongo 4.19.0; motor 3.7.1; pytest 9.0.3; pytest-asyncio 1.4.0;
+scikit-learn 1.9.1; numpy 2.5.3; pandas 3.0.6
+```
+
+`bcrypt` and `motor` match the committed lock; FastAPI, httpx, pytest,
+pytest-asyncio, scikit-learn, numpy, and pandas do not. This is the existing
+Windows host environment, not a repaired environment and not Linux/Docker
+verification. The committed Python 3.12 Linux lock remains the intended image
+candidate; no package was upgraded, downgraded, or installed for this run.
+
+`python -m pip check` returned exit 1 because unrelated globally installed
+packages (`langchain-core`, `langgraph`, `mcp`, `pydantic-settings`, and
+`sse-starlette`) conflict with the host's older FastAPI dependency set. The
+repository `.venv` was not substituted: it reports no broken requirements but
+does not provide FastAPI metadata/imports.
+
+Collection completed in 5.26s. The prior broad command appeared inconclusive
+because its execution exceeded the tool command window and buffered output;
+it was not evidence of an application deadlock. A bounded diagnostic run with
+`-vv -s -o faulthandler_timeout=8` completed in 18.13s and identified three
+failures in `backend/tests/test_ransomware_integration.py`: Windows cp1252
+stdout could not encode the test's Unicode markers while warning that the
+optional ransomware model files were absent. No assertion or worker deadlock
+was involved. The correct diagnostic option is a numeric seconds value;
+`8s` causes a pytest internal configuration error.
+
+Conclusive intended non-Mongo host suite:
+
+```powershell
+$env:PYTHONPATH='backend'
+$env:PYTHONDONTWRITEBYTECODE='1'
+$env:PYTHONIOENCODING='utf-8'
+$env:PYTHONUNBUFFERED='1'
+$env:JWT_SECRET_KEY='verification-secret-32-characters-not-used'
+python -u -m pytest -q -rs -o faulthandler_timeout=8 -p no:cacheprovider `
+  backend/tests --ignore=backend/tests/integration
+```
+
+Result: **181 passed, 13 skipped, 14 warnings, exit 0, 16.83s**.
+The 13 skips were one live-server `test_api_endpoints.py` module because
+`ACDS_API_BASE_URL`/`ACDS_API_TOKEN` and a running server were not configured;
+six opt-in actual-model assistant cases because no local loopback inference
+endpoint was configured; and six provider-evaluation cases for the same
+reason. These are explicit test skips, not silently excluded assertions.
+
+The selector ignores the dedicated Mongo integration directory, but still
+runs deterministic integration-style files under module directories; those
+do not require external Mongo. No Docker, model runtime, application
+restart, or external service was used.
