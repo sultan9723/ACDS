@@ -237,11 +237,15 @@ python -u -m pytest -q -rs -o faulthandler_timeout=8 -p no:cacheprovider `
 ```
 
 Result: **181 passed, 13 skipped, 14 warnings, exit 0, 16.83s**.
-The 13 skips were one live-server `test_api_endpoints.py` module because
-`ACDS_API_BASE_URL`/`ACDS_API_TOKEN` and a running server were not configured;
-six opt-in actual-model assistant cases because no local loopback inference
-endpoint was configured; and six provider-evaluation cases for the same
-reason. These are explicit test skips, not silently excluded assertions.
+The saved collection line was `collected 193 items / 1 skipped`. The one
+collection-level skip was the live-server `test_api_endpoints.py` module,
+because `ACDS_API_BASE_URL`/`ACDS_API_TOKEN` and a running server were not
+configured. The remaining **12 runtime skips** were six opt-in actual-model
+assistant cases and six provider-evaluation cases because no local loopback
+inference endpoint was configured. Thus 181 passed + 12 runtime skips = 193
+collected items; the additional collection skip makes 13 reported skips.
+`TestDataLoader`'s constructor produced a collection warning and was not a
+skip or collected test item.
 
 The selector ignores the dedicated Mongo integration directory, but still
 runs deterministic integration-style files under module directories; those
@@ -250,10 +254,12 @@ restart, or external service was used.
 
 ## Four-module PDF content acceptance — 2026-11-04
 
-Saved pytest output reconciles as `193 collected` plus one collection-level
-skip (`backend/tests/test_data_loader.py::TestDataLoader` has a constructor)
-= 194 accounted items, matching `181 passed + 13 runtime skips`. The runtime
-skips were the live-server and opt-in local-model cases recorded above.
+Saved pytest output reconciles as 193 collected test items, one
+collection-level skip for `backend/tests/test_api_endpoints.py`, and 12
+runtime skips. The result is 181 passed + 12 runtime skips = 193 collected;
+the one collection skip makes 13 skipped outcomes in the final summary.
+`TestDataLoader` was only a collection warning because its constructor made
+pytest ignore that class; it was not a skip.
 
 Focused command:
 

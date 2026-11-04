@@ -345,10 +345,12 @@ alignment and Docker/Linux installation remain unverified.
 
 ## Four-module PDF content acceptance — 2026-11-04
 
-Saved pytest output reconciles as `193 collected` plus one collection-level
-skip (`TestDataLoader` has a constructor) = 194 accounted items, matching
-`181 passed + 13 runtime skips`. The 13 runtime skips were the unconfigured
-live-server module and twelve explicit local-model opt-in cases.
+Saved pytest output reconciles as 193 collected test items, one
+collection-level skip for `backend/tests/test_api_endpoints.py`, and 12
+runtime skips. Therefore 181 passed + 12 runtime skips = 193 collected; the
+additional collection skip makes 13 skipped outcomes in the final summary.
+`TestDataLoader` only generated a collection warning because its constructor
+made pytest ignore that class; it was not a skip.
 
 Focused command:
 
@@ -368,3 +370,14 @@ status: **UNVERIFIED** because no renderer was available; clipping, wrapping,
 pagination, and readability were not claimed. Docker, browser,
 detector-effectiveness, and actual local-model evaluation remain blocked or
 deferred as previously recorded.
+
+## Operator walkthrough status — 2026-11-04
+
+The current read-only host probes returned HTTP 200 for the frontend at
+`http://127.0.0.1:5173` and backend `/health` at port 8000. This is service
+availability evidence only. The Windows Chrome control binding stopped before
+navigation because it could not determine the current browser URL safely. No
+login, import, case mutation, PDF download, screenshot, console inspection, or
+network-panel inspection was performed by the agent. There is no new
+user-observed result in this session. Four-module browser acceptance remains
+**UNVERIFIED**; the exact manual checklist is in `SOC_BROWSER_ACCEPTANCE.md`.
