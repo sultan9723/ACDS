@@ -27,7 +27,7 @@ const rowFromEvent = (event, run) => {
 
 const errorMessage = (error, fallback) => error?.response?.data?.detail || error?.message || fallback;
 
-const RansomwareList = ({ onSelectThreat, recentScans = [], onScanComplete }) => {
+const RansomwareList = ({ onSelectThreat, onSelectCase, recentScans = [], onScanComplete }) => {
   const [scenarios, setScenarios] = useState([]);
   const [scenarioId, setScenarioId] = useState("");
   const [runs, setRuns] = useState([]);
@@ -158,7 +158,7 @@ const RansomwareList = ({ onSelectThreat, recentScans = [], onScanComplete }) =>
         <textarea aria-label="Ransomware telemetry JSON" value={telemetryText} onChange={(event) => setTelemetryText(event.target.value)} className="mt-3 h-28 w-full rounded border border-slate-700 bg-slate-950 p-2 font-mono text-[11px] text-slate-200" />
         <button type="button" onClick={importTelemetry} disabled={importing} className="mt-2 rounded-lg border border-cyan-700 bg-cyan-600/20 px-3 py-2 text-sm text-cyan-100 disabled:opacity-50">{importing ? "Importing..." : "Import telemetry"}</button>
         {importError ? <p role="alert" className="mt-2 text-xs text-red-300">{importError}</p> : null}
-        {importResult ? <div className="mt-2 text-xs text-slate-300"><span>Import {importResult.import_id}: {importResult.status}</span>{importResult.records?.map((record) => <p key={record.source_record_id} className="font-mono text-cyan-300">{record.outcome}: {record.case_id || "no case"}</p>)}</div> : null}
+        {importResult ? <div className="mt-2 text-xs text-slate-300"><span>Import {importResult.import_id}: {importResult.status}</span>{importResult.records?.map((record) => <p key={record.source_record_id} className="font-mono text-cyan-300">{record.outcome}: {record.case_id ? <button type="button" className="underline" onClick={() => onSelectCase?.(record.case_id)}>{record.case_id}</button> : "no case"}</p>)}</div> : null}
       </section>
       {selectedRun ? <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-base font-semibold text-slate-100">Completed run</h2><p className="text-xs text-slate-500">{selectedRun.scenario_label}</p></div><span className="font-mono text-[11px] text-cyan-300">{selectedRun.run_id}</span></div><div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4"><div><span className="text-[11px] uppercase text-slate-500">Events</span><p className="text-sm text-slate-100">{selectedRun.event_count}</p></div><div><span className="text-[11px] uppercase text-slate-500">Alerts</span><p className="text-sm text-slate-100">{selectedRun.alert_count}</p></div><div><span className="text-[11px] uppercase text-slate-500">Detection mode</span><p className="text-sm text-slate-100">{labelMode(selectedRun.detection_mode)}</p></div><div><span className="text-[11px] uppercase text-slate-500">Response</span><p className="text-sm text-slate-100">Simulated recommendation</p></div></div></section> : null}
       <section className="rounded-xl border border-slate-800 bg-slate-900/70">

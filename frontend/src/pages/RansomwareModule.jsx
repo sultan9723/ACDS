@@ -2,11 +2,13 @@ import React, { useState } from "react";
 import RansomwareList from "../components/Ransomware/RansomwareList";
 import RansomwareThreatDetails from "../components/Ransomware/RansomwareThreatDetails";
 import ThreeLayerDetectionScanner from "../components/Ransomware/ThreeLayerDetectionScanner";
+import PhishingInvestigationPanel from "../components/Phishing/PhishingInvestigationPanel";
 
 const RansomwareModule = () => {
   const [selectedThreat, setSelectedThreat] = useState(null);
-  const [activeTab, setActiveTab] = useState("scanner");
+  const [activeTab, setActiveTab] = useState("history");
   const [recentScans, setRecentScans] = useState([]);
+  const [selectedCaseId, setSelectedCaseId] = useState("");
 
   const normalizeScanHistoryItem = (result) => {
     const detection = result.pipeline_results?.detection || {};
@@ -107,17 +109,19 @@ const RansomwareModule = () => {
           </div>
 
           {activeTab === "scanner" && (
-            <div className="min-w-0">
-              <ThreeLayerDetectionScanner
-                onDetectionResult={handleThreeLayerDetection}
-              />
-            </div>
+            <details className="min-w-0 rounded-xl border border-slate-800 bg-slate-900/70">
+              <summary className="cursor-pointer px-4 py-3 text-sm font-semibold text-slate-200">Advanced three-layer diagnostics</summary>
+              <div className="border-t border-slate-800 p-4">
+                <ThreeLayerDetectionScanner onDetectionResult={handleThreeLayerDetection} />
+              </div>
+            </details>
           )}
 
           {activeTab === "history" && (
             <div className="min-w-0">
               <RansomwareList
                 onSelectThreat={setSelectedThreat}
+                onSelectCase={setSelectedCaseId}
                 recentScans={recentScans}
                 onScanComplete={handleThreeLayerDetection}
               />
@@ -125,7 +129,7 @@ const RansomwareModule = () => {
           )}
         </div>
         <div className="min-w-0 lg:sticky lg:top-24 lg:max-h-[calc(100vh-120px)] lg:overflow-y-auto">
-          <RansomwareThreatDetails threat={selectedThreat} />
+          {selectedCaseId ? <PhishingInvestigationPanel caseId={selectedCaseId} caseType="ransomware" showSubmission={false} onCaseSelected={setSelectedCaseId} /> : <RansomwareThreatDetails threat={selectedThreat} />}
         </div>
       </div>
     </div>

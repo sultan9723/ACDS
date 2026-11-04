@@ -65,6 +65,9 @@ model artifact, so actual runs were heuristic.
 5. Added compact JSON import/results controls to the existing
    `RansomwareList` and API helpers; the existing scenario selector/history
    remains available.
+6. The ransomware page now opens the existing shared investigation panel for
+   imported case IDs, preserving assignment, classification, approval,
+   simulated completion, evidence reload, and case-bound report controls.
 
 ## Verification evidence
 
@@ -77,7 +80,8 @@ Passed:
   `python -m pytest -q -p no:cacheprovider backend/tests/test_ransomware_investigation_workflow.py backend/tests/test_ransomware_demo.py`
   — **7 passed, 1 warning in 4.73s**.
 - Cross-module host regression command covering ransomware, credential, and
-  phishing workflows — **104 passed, 9 warnings in 13.20s**.
+  phishing workflows — **104 passed, 9 warnings in 10.00s** on the final
+  working tree.
 - Authenticated isolated Mongo command, with credentials read from local
   configuration in memory and never printed:
 
@@ -91,8 +95,19 @@ Passed:
   approval, report generation, quiesced logical backup, isolated restore,
   matching report metadata/PDF files, replay idempotency, and restored
   approval safety. It did not restart Mongo.
+- Authenticated isolated Mongo command rerun after reliability coverage:
+  `backend/tests/integration/test_ransomware_workflow_mongo_acceptance.py` —
+  **3 passed in 31.31s**. Independent processes produced one stale
+  assignment conflict, one approval winner, one simulated execution record,
+  and one persisted simulated-execution audit entry. Changed actions after
+  approval produced `StateConflict`; proposal restoration was required before
+  execution.
 - Frontend source/wiring test: `node tests/ransomware-demo-ui.test.cjs` —
   passed.
+- Rendered frontend checks:
+  `node tests/ransomware-investigation-rendered.test.cjs` — **2 passed**.
+  These render the telemetry preview and shared ransomware case panel and
+  verify visible controls/error wiring; they are not browser automation.
 - Frontend lint: `npm.cmd run lint` — passed with zero findings.
 - Frontend production build: `npm.cmd run build` — passed; existing
   Browserslist-age and bundle-size warnings remain.
@@ -109,9 +124,9 @@ assertion was weakened.
 - Browser click-through, Docker, live monitoring, customer detection
   effectiveness, Mongo restart/crash recovery, and visual PDF inspection were
   not performed.
-- The isolated Mongo test covers duplicate import concurrency, not a complete
-  independent-process assignment or response-approval race for ransomware;
-  those shared foundations are covered by prior credential/phishing evidence.
+- PDF content extraction is **UNVERIFIED**: the isolated environment had no
+  `pypdf`, `pdfplumber`, `PyPDF2`, `fitz`, or `pdftotext` available. The prior
+  API test confirmed only a valid `%PDF` response and matching report ID.
 - Backup evidence is a quiesced logical export, not an atomic Mongo snapshot.
 - Suspicious behavioral telemetry is not proof of a completed ransomware
   attack. All response actions are recommendations/simulations behind the
@@ -125,5 +140,9 @@ assertion was weakened.
 - Model-based ransomware validation: **DEFERRED**.
 - Isolated authenticated Mongo backup/restore and replay safety: **PASS** for
   the scoped test described above.
+- Independent-process assignment/approval/execution and proposal binding:
+  **PASS** for the scoped Mongo test.
+- Rendered frontend case/import controls: **PASS** for SSR interaction
+  coverage; browser click-through remains unverified.
 - Browser and Docker acceptance: **UNVERIFIED**.
 - Production/customer detection readiness: **NOT CLAIMED**.

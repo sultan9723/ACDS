@@ -209,6 +209,14 @@ The workflow uses detector-only orchestrator mode until the existing shared
 analyst decision and approval gates authorize a simulated response. No real
 enforcement is enabled.
 
+The follow-up reliability run passed **3 isolated Mongo tests in 31.31s**,
+covering independent-process assignment stale conflicts, approval/execution
+races, proposal invalidation, and one persisted simulated-execution audit
+entry. Rendered ransomware UI checks passed **2 tests**; ESLint and the
+production build passed. PDF text extraction remains unverified because no
+local extraction tool was available. Browser and Docker acceptance remain
+unverified.
+
 ## Credential reliability addendum — 2026-11-04
 
 Credential reliability acceptance is **PASS** on a fresh authenticated,

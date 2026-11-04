@@ -13,6 +13,7 @@ from services import incident_report_generator as report_module
 from services import phishing_investigation_service as investigation_module
 from services.phishing_backup_restore import acquire_quiescence, create_mongo_backup, release_quiescence, restore_mongo_backup
 from services.phishing_investigation_service import PhishingInvestigationService, PhishingInvestigationStore
+from services.phishing_investigation_service import StateConflict
 from services.incident_report_generator import IncidentReportGenerator
 
 
@@ -80,6 +81,31 @@ def _duplicate_worker(uri, database, payload, queue):
         client.close()
 
 
+def _case_worker(uri, database, operation, payload, queue):
+    from pymongo import MongoClient
+    from services import phishing_investigation_service as worker_module
+    from services.phishing_investigation_service import PhishingInvestigationService, PhishingInvestigationStore
+
+    client = MongoClient(uri, serverSelectionTimeoutMS=2000, connectTimeoutMS=2000)
+    worker_module.get_collection = lambda name: client[database][name]
+    actor = {"id": "ransomware-race-worker", "email": "ransomware-race@example.test", "role": "analyst"}
+    try:
+        service = PhishingInvestigationService(store=PhishingInvestigationStore(persistence_mode="mongo"))
+        if operation == "assign":
+            value = service.assign(payload["case_id"], payload["assignee"], 0, actor)
+        elif operation == "approve":
+            value = service.approve_response(payload["case_id"], True, actor, expected_proposal_version=1)
+        elif operation == "execute":
+            value = service.execute_response(payload["case_id"], actor)
+        else:
+            raise ValueError(operation)
+        queue.put({"ok": True, "operation": operation})
+    except Exception as exc:
+        queue.put({"ok": False, "operation": operation, "error": exc.__class__.__name__})
+    finally:
+        client.close()
+
+
 def test_ransomware_import_reload_backup_restore_and_replay(isolated_mongo, monkeypatch, tmp_path):
     client, database = isolated_mongo
     actor = {"id": "ransomware-analyst", "email": "ransomware-analyst@example.test", "role": "analyst"}
@@ -97,7 +123,11 @@ def test_ransomware_import_reload_backup_restore_and_replay(isolated_mongo, monk
     case = reloaded.get(case_id)
     assert case and case["evidence"]["provenance"]["fixture"] == "ransomware-mongo-acceptance"
     reloaded.decide(case_id, "true_positive", "Synthetic review", actor)
-    reloaded.approve_response(case_id, True, actor, expected_proposal_version=1)
+    approved = reloaded.approve_response(case_id, True, actor, expected_proposal_version=1)
+    client[database]["phishing_investigations"].update_one({"case_id": case_id}, {"$set": {"response.proposed_actions": ["changed_after_approval"]}})
+    with pytest.raises(StateConflict):
+        reloaded.execute_response(case_id, actor)
+    client[database]["phishing_investigations"].update_one({"case_id": case_id}, {"$set": {"response.proposed_actions": approved["response"]["proposed_actions"]}})
 
     reports_dir = tmp_path / "reports"
     generator = IncidentReportGenerator(str(reports_dir))
@@ -128,6 +158,43 @@ def test_ransomware_import_reload_backup_restore_and_replay(isolated_mongo, monk
     replayed, replay_idempotent = restored_service.import_batch(payload, actor, event_kind="ransomware_behavior")
     assert replay_idempotent is True
     assert replayed["records"][0]["case_id"] == case_id
+
+
+def test_ransomware_assignment_approval_and_execution_races_are_atomic(isolated_mongo):
+    client, database = isolated_mongo
+    uri = os.getenv("ACDS_MONGO_TEST_URI")
+    actor = {"id": "ransomware-admin", "email": "ransomware-admin@example.test", "role": "admin"}
+    service = PhishingInvestigationService(store=PhishingInvestigationStore(persistence_mode="mongo"))
+    imported, _ = service.import_batch(_payload(import_id="ransomware-race-import"), actor, event_kind="ransomware_behavior")
+    case_id = imported["records"][0]["case_id"]
+    context = multiprocessing.get_context("spawn")
+
+    def run_race(operation, payloads):
+        queue = context.Queue()
+        processes = [context.Process(target=_case_worker, args=(uri, database, operation, payload, queue)) for payload in payloads]
+        for process in processes:
+            process.start()
+        for process in processes:
+            process.join(20)
+            assert not process.is_alive()
+            assert process.exitcode == 0
+        return [queue.get(timeout=3), queue.get(timeout=3)]
+
+    assignments = run_race("assign", [{"case_id": case_id, "assignee": {"id": "analyst-a", "email": "a@example.test", "role": "analyst"}}, {"case_id": case_id, "assignee": {"id": "analyst-b", "email": "b@example.test", "role": "analyst"}}])
+    assert sum(item["ok"] for item in assignments) == 1, assignments
+    assert sum(item.get("error") == "StateConflict" for item in assignments) == 1, assignments
+
+    service = PhishingInvestigationService(store=PhishingInvestigationStore(persistence_mode="mongo"))
+    service.decide(case_id, "true_positive", "Synthetic ransomware review", actor)
+    approvals = run_race("approve", [{"case_id": case_id}, {"case_id": case_id}])
+    assert sum(item["ok"] for item in approvals) == 1, approvals
+    assert sum(item.get("error") in {"StateConflict", "ValueError"} for item in approvals) == 1, approvals
+    executions = run_race("execute", [{"case_id": case_id}, {"case_id": case_id}])
+    assert sum(item["ok"] for item in executions) == 1, executions
+    final = PhishingInvestigationService(store=PhishingInvestigationStore(persistence_mode="mongo")).get(case_id)
+    assert final["response"]["status"] == "simulated_completed"
+    assert len(final["response"]["history"]) == 1
+    assert len([entry for entry in final["audit_events"] if entry["event_type"] == "simulated_response_execution"]) == 1
 
 
 def test_concurrent_identical_ransomware_imports_are_idempotent(isolated_mongo):
