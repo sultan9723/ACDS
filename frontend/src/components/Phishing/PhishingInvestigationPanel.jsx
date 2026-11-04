@@ -161,13 +161,14 @@ const PhishingInvestigationPanel = ({ caseId = "", onCaseSelected = () => {}, in
   const response = caseData?.response || {};
   const evidence = caseData?.evidence || {};
   const isRansomware = caseType === "ransomware" || caseData?.case_type === "ransomware";
+  const isMalware = caseType === "malware" || caseData?.case_type === "malware";
 
   return (
     <section className="rounded-xl border border-cyan-500/20 bg-slate-900/70 p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-cyan-300/80">Customer investigation slice</p>
-          <h2 className="mt-1 text-lg font-semibold text-slate-100">{showSubmission ? "Submit an email for analyst review" : "Ransomware investigation"}</h2>
+          <h2 className="mt-1 text-lg font-semibold text-slate-100">{showSubmission ? "Submit an email for analyst review" : isMalware ? "Malware investigation" : isRansomware ? "Ransomware investigation" : "Investigation"}</h2>
           <p className="mt-1 text-xs text-slate-400">Detection and evidence are real; response actions are approval-gated simulations only.</p>
         </div>
         {caseData?.case_id && <button type="button" onClick={reload} className="rounded border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800">Reload case</button>}
@@ -185,7 +186,7 @@ const PhishingInvestigationPanel = ({ caseId = "", onCaseSelected = () => {}, in
           <div className="space-y-2 text-xs text-slate-300">
             <p><span className="text-slate-500">Case:</span> {caseData.case_id}</p>
             <p><span className="text-slate-500">Status:</span> {caseData.status}</p>
-            <p><span className="text-slate-500">Detection:</span> {detection.status === "failed" ? `FAILED — ${detection.error}` : (isRansomware ? detection.is_ransomware ? "Ransomware" : "Not confirmed" : detection.is_phishing ? "Phishing" : "Safe")}</p>
+            <p><span className="text-slate-500">Detection:</span> {detection.status === "failed" ? `FAILED — ${detection.error}` : (isRansomware ? detection.is_ransomware ? "Ransomware" : "Not confirmed" : isMalware ? detection.is_malware ? "Malware" : "Not confirmed" : detection.is_phishing ? "Phishing" : "Safe")}</p>
             <p><span className="text-slate-500">Confidence:</span> {detection.confidence ?? "N/A"}</p>
             <p><span className="text-slate-500">Mode:</span> {detection.mode || "not_assessed"} · detector {detection.detector_version || "unknown"}</p>
             <p><span className="text-slate-500">Owner:</span> {caseData.owner?.email || "unknown"}</p>
@@ -217,7 +218,7 @@ const PhishingInvestigationPanel = ({ caseId = "", onCaseSelected = () => {}, in
           {(caseData.status === "detected" || caseData.status === "under_review") && (
             <div className="flex flex-wrap gap-2 lg:col-span-2">
               <input aria-label="Analyst notes" value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Analyst notes (optional)" className="min-w-[220px] flex-1 rounded border border-slate-700 bg-slate-950/60 px-3 py-2 text-xs text-slate-100" />
-              <button type="button" disabled={loading} onClick={() => updateCase((id) => submitPhishingDecision(id, "true_positive", notes))} className="rounded border border-amber-500/30 px-3 py-2 text-xs text-amber-100 disabled:opacity-50">Classify {isRansomware ? "ransomware" : "phishing"}</button>
+              <button type="button" disabled={loading} onClick={() => updateCase((id) => submitPhishingDecision(id, "true_positive", notes))} className="rounded border border-amber-500/30 px-3 py-2 text-xs text-amber-100 disabled:opacity-50">Classify {isRansomware ? "ransomware" : isMalware ? "malware" : "phishing"}</button>
               <button type="button" disabled={loading} onClick={() => updateCase((id) => submitPhishingDecision(id, "false_positive", notes))} className="rounded border border-emerald-500/30 px-3 py-2 text-xs text-emerald-100 disabled:opacity-50">Classify false positive</button>
             </div>
           )}

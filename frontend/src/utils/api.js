@@ -680,6 +680,9 @@ export const getRansomwareDemoRun = async (runId) =>
 export const importRansomwareTelemetry = async (payload) =>
   (await api.post("/ransomware/investigations/import", payload)).data;
 
+export const importMalwareTelemetry = async (payload) =>
+  (await api.post("/malware/investigations/import", payload)).data;
+
 // ==================== REPORTS API ====================
 
 export const generateReport = async (reportType, options = {}) => {

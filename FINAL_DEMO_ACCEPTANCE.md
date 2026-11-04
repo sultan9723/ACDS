@@ -240,3 +240,20 @@ remain unverified, and actual credential-model evaluation remains deferred.
 Docker compatibility was checked for release candidate `0eb26f393b4d3f88bd928421657313239d303adf`. C: had 10.96 GB free. The Docker CLI was present, but the bounded `docker version` probe timed out after five seconds and `com.docker.service` was stopped. No isolated Compose project, build, container, volume, or existing service was touched. See [SOC_DOCKER_ACCEPTANCE.md](SOC_DOCKER_ACCEPTANCE.md). Docker/Linux workflow acceptance remains **BLOCKED**.
 
 For checklist classification, the browser walkthrough is **user-reported complete, not agent-observed**. PDF association/download and `%PDF-` header checks are confirmed; PDF text-field extraction and visual inspection remain unverified. Actual-model evaluation remains deferred. Docker/Linux dependency metadata resolution now passes for the Python 3.12 pinned lock, but Linux wheel installation, image startup, and workflow acceptance remain blocked by the stopped Docker Engine.
+
+## Malware workflow addendum — 2026-11-04
+
+The authenticated malware telemetry workflow passed its focused local checks:
+9 backend tests, 1 warning; one authenticated isolated Mongo acceptance test
+in 21.16s; two rendered frontend checks; ESLint; and the production build.
+The Mongo run covered independent-process assignment/approval/execution races,
+proposal invalidation, fresh service-instance reload, matching report association,
+quiesced backup, isolated restore, and replay-safe restored simulated state.
+
+The first Mongo run exposed and fixed a shared PDF defect where malware cases
+were mapped to the phishing report type and null email fields caused generation
+failure. The corrected report path is covered by the passing Mongo test.
+Actual detector execution is heuristic/rule-based because the malware model
+artifact is absent. Browser, Docker, visual PDF, Mongo restart/crash recovery,
+and detector-effectiveness acceptance remain unverified. No real malware or
+enforcement action was used.

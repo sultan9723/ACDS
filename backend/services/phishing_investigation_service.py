@@ -454,7 +454,7 @@ class PhishingInvestigationStore:
         # Provenance includes the submitting actor, which must not make a
         # retry of the same event key conflict.  Identity is recorded on the
         # case/audit trail; payload equivalence is based on the event fields.
-        comparable = ("event_kind", "event_id", "event_time", "source", "source_namespace", "source_record_id", "email_id", "sender", "recipient", "subject", "content", "host_id", "process_id", "process_name", "user", "command", "behavior", "observed_evidence", "account", "source_ip", "login_outcome")
+        comparable = ("event_kind", "event_id", "event_time", "source", "source_namespace", "source_record_id", "email_id", "sender", "recipient", "subject", "content", "host_id", "process_id", "process_name", "user", "command", "behavior", "observed_evidence", "account", "source_ip", "login_outcome", "sample_id", "filename", "file_hash", "file_size", "file_type", "metadata", "analysis_type")
         return all(existing_event.get(key) == incoming.get(key) for key in comparable)
 
     def save_new(self, case: Dict[str, Any]) -> Dict[str, Any]:
@@ -912,6 +912,80 @@ class PhishingInvestigationService:
         stored = self.store.save_new(case)
         return {"event_id": event["event_id"], "case": stored, "case_id": stored.get("case_id"), "detection": stored.get("detection"), "duplicate": False}
 
+    def submit_malware(self, payload: Dict[str, Any], actor: Dict[str, Any]) -> Dict[str, Any]:
+        """Run the existing malware detector without invoking response actions."""
+        required = ("event_id", "event_time", "filename", "file_hash", "file_type")
+        if any(not str(payload.get(field) or "").strip() for field in required):
+            raise ValueError("event_id, event_time, filename, file_hash, and file_type are required")
+        if int(payload.get("file_size", 0)) < 0:
+            raise ValueError("file_size must be non-negative")
+        metadata = copy.deepcopy(payload.get("metadata") or {})
+        event = {
+            "schema_version": payload.get("schema_version", "malware-telemetry-1.0"),
+            "event_kind": "malware_metadata",
+            "event_id": str(payload["event_id"]),
+            "event_time": payload["event_time"],
+            "ingested_at": utc_now(),
+            "source": payload.get("source") or "malware_telemetry_api",
+            "source_namespace": str(payload.get("source_namespace") or payload.get("source") or "malware_telemetry_api"),
+            "source_record_id": payload.get("source_record_id") or payload["event_id"],
+            "source_event_id": payload.get("source_event_id") or payload["event_id"],
+            "provenance": payload.get("provenance") or {},
+            "sample_id": payload.get("sample_id") or payload["event_id"],
+            "filename": str(payload["filename"]),
+            "file_hash": str(payload["file_hash"]),
+            "file_size": int(payload.get("file_size", 0)),
+            "file_type": str(payload["file_type"]),
+            "metadata": metadata,
+            "analysis_type": payload.get("analysis_type") or ("behavioral" if payload.get("behavior") else "file_metadata"),
+            "behavior": copy.deepcopy(payload.get("behavior") or {}),
+            "observed_evidence": list(payload.get("observed_evidence") or []),
+        }
+        existing = self.store.find_by_event(event["event_id"])
+        if existing:
+            if not self.store._same_event(existing, event):
+                raise EventConflict("event_id is already associated with a different payload")
+            return {"event_id": event["event_id"], "case": existing, "case_id": existing.get("case_id"), "detection": existing.get("detection"), "duplicate": True}
+        try:
+            try:
+                from agents.malware_orchestrator_agent import get_malware_orchestrator_agent
+            except ImportError:
+                from backend.agents.malware_orchestrator_agent import get_malware_orchestrator_agent
+            orchestrator = get_malware_orchestrator_agent()
+            detector_input = {"filename": event["filename"], "file_hash": event["file_hash"], "file_size": event["file_size"], "file_type": event["file_type"], **metadata}
+            if event["analysis_type"] == "behavioral":
+                detector_input.update(event["behavior"])
+                result = orchestrator.process_behavioral_sample(detector_input, sample_id=event["sample_id"], include_response=False)
+            else:
+                result = orchestrator.process_sample(detector_input, sample_id=event["sample_id"], include_response=False)
+            pipeline = result.get("pipeline_results") or {}
+            detection = pipeline.get("detection") or {}
+            if result.get("status") == "error" or detection.get("status") == "error" or not isinstance(detection.get("is_malware"), bool):
+                raise RuntimeError(detection.get("error") or result.get("error") or "Malware detection did not produce a valid assessment")
+            mode = "model" if detection.get("model_used") not in {None, "none", "rule_based"} else "heuristic"
+            explanation = pipeline.get("explainability") or {}
+            evidence = list(event["observed_evidence"])
+            evidence.extend(explanation.get("evidence") or [])
+            case = {
+                "schema_version": SCHEMA_VERSION, "case_type": "malware", "case_id": f"case_{uuid.uuid4().hex}",
+                "correlation_id": f"corr_{uuid.uuid4().hex}", "event": event, "owner": actor_record(actor),
+                "assignment_version": 0, "status": "detected", "analyst_notes": [], "decision_history": [],
+                "response": {"status": "not_proposed", "execution": None, "history": []},
+                "report": {"status": "not_requested", "report_id": None, "case_version": None, "case_updated_at": None, "requested_at": None, "generated_at": None, "error": None},
+                "report_id": None, "created_at": utc_now(), "updated_at": utc_now(),
+                "detection": {"is_malware": detection["is_malware"], "confidence": detection.get("confidence"), "risk_score": detection.get("risk_score"), "severity": detection.get("severity"), "mode": mode, "model_used": detection.get("model_used"), "detector_version": "malware-detector-1.0", "status": "completed"},
+                "evidence": {"items": evidence, "observed_facts": {"filename": event["filename"], "file_hash": event["file_hash"], "file_size": event["file_size"], "file_type": event["file_type"], "metadata": metadata, "behavior": event["behavior"]}, "event_time": event["event_time"], "ingested_at": event["ingested_at"], "provenance": event["provenance"], "pipeline": json_safe(pipeline), "limitations": ["Metadata and behavioral telemetry are inert observations; this result does not confirm infection."]},
+                "pipeline_trace": json_safe(result), "audit_events": [],
+            }
+            self._audit(case, "malware_detection_completed", actor, "malware" if detection["is_malware"] else "not_confirmed", {"mode": mode, "detector_version": "malware-detector-1.0"})
+        except Exception as exc:
+            case = {
+                "schema_version": SCHEMA_VERSION, "case_type": "malware", "case_id": f"case_{uuid.uuid4().hex}", "correlation_id": f"corr_{uuid.uuid4().hex}", "event": event, "owner": actor_record(actor), "assignment_version": 0, "status": "detection_failed", "analyst_notes": [], "decision_history": [], "response": {"status": "not_proposed", "execution": None, "history": []}, "report": {"status": "not_requested", "report_id": None, "case_version": None, "case_updated_at": None, "requested_at": None, "generated_at": None, "error": None}, "report_id": None, "created_at": utc_now(), "updated_at": utc_now(), "detection": {"status": "failed", "error": str(exc), "mode": "unavailable", "detector_version": "malware-detector-1.0"}, "evidence": {"items": [], "status": "unavailable", "limitations": ["Detection failed; this event was not classified safe."]}, "pipeline_trace": {"status": "error", "error_type": exc.__class__.__name__}, "audit_events": [],
+            }
+            self._audit(case, "malware_detection_failed", actor, "failed", {"error_type": exc.__class__.__name__})
+        stored = self.store.save_new(case)
+        return {"event_id": event["event_id"], "case": stored, "case_id": stored.get("case_id"), "detection": stored.get("detection"), "duplicate": False}
+
     def generate_report(self, case_id: str, actor: Dict[str, Any]) -> Dict[str, Any]:
         """Generate or retry the case's shared PDF report idempotently."""
         with self.store._lock:
@@ -966,10 +1040,11 @@ class PhishingInvestigationService:
                 }
                 is_credential = case.get("case_type") == "credential_stuffing"
                 is_ransomware = case.get("case_type") == "ransomware"
+                is_malware = case.get("case_type") == "malware"
                 event = case.get("event") or {}
                 threat_data = {
                     "threat_id": case_id,
-                    "type": "ransomware" if is_ransomware else "credential_stuffing" if is_credential else "phishing",
+                    "type": "malware" if is_malware else "ransomware" if is_ransomware else "credential_stuffing" if is_credential else "phishing",
                     "severity": detection.get("severity", "UNKNOWN"),
                     "confidence": detection.get("confidence", 0),
                     "status": case.get("status"),
@@ -984,6 +1059,11 @@ class PhishingInvestigationService:
                     "source_host": event.get("host_id"),
                     "process_name": event.get("process_name"),
                     "user": event.get("user"),
+                    "filename": event.get("filename"),
+                    "file_hash": event.get("file_hash"),
+                    "file_size": event.get("file_size", 0),
+                    "file_type": event.get("file_type"),
+                    "sample_id": event.get("sample_id"),
                     "behavior_categories": ((case.get("detection") or {}).get("features") or {}).get("suspicious_keywords", []),
                     "detected_at": case.get("created_at"),
                 }
@@ -1081,6 +1161,19 @@ class PhishingInvestigationService:
                     "behavior": input_record.get("behavior") or {},
                     "observed_evidence": input_record.get("observed_evidence") or [],
                 })
+            elif current.get("event_kind") == "malware_metadata":
+                event_payload.update({
+                    "event_kind": "malware_metadata",
+                    "sample_id": input_record.get("sample_id") or event_id,
+                    "filename": input_record.get("filename"),
+                    "file_hash": input_record.get("file_hash"),
+                    "file_size": input_record.get("file_size", 0),
+                    "file_type": input_record.get("file_type"),
+                    "metadata": input_record.get("metadata") or {},
+                    "analysis_type": input_record.get("analysis_type"),
+                    "behavior": input_record.get("behavior") or {},
+                    "observed_evidence": input_record.get("observed_evidence") or [],
+                })
             try:
                 if current.get("event_kind") == "credential_login":
                     all_events = []
@@ -1102,6 +1195,12 @@ class PhishingInvestigationService:
                     outcome_data = self.submit_ransomware(event_payload, actor)
                     case = outcome_data.get("case")
                     outcome = "duplicate" if prior or outcome_data.get("duplicate") else "completed"
+                    result = {"state": outcome, "outcome": outcome, "case_id": outcome_data.get("case_id"), "status": (case or {}).get("status"), "detection_mode": ((case or {}).get("detection") or {}).get("mode")}
+                elif current.get("event_kind") == "malware_metadata":
+                    prior = self.store.find_by_event(event_id)
+                    outcome_data = self.submit_malware(event_payload, actor)
+                    case = outcome_data.get("case")
+                    outcome = "duplicate" if prior or outcome_data.get("duplicate") else ("failed" if (case or {}).get("status") == "detection_failed" else "completed")
                     result = {"state": outcome, "outcome": outcome, "case_id": outcome_data.get("case_id"), "status": (case or {}).get("status"), "detection_mode": ((case or {}).get("detection") or {}).get("mode")}
                 else:
                     prior = self.store.find_by_event(event_id)
@@ -1275,6 +1374,8 @@ class PhishingInvestigationService:
                 if case.get("case_type") == "credential_stuffing"
                 else case.get("detection", {}).get("is_ransomware")
                 if case.get("case_type") == "ransomware"
+                else case.get("detection", {}).get("is_malware")
+                if case.get("case_type") == "malware"
                 else case.get("detection", {}).get("is_phishing")
             )
             if decision == "true_positive" and not positive_detection:
@@ -1291,6 +1392,8 @@ class PhishingInvestigationService:
                     proposed_actions = ["simulated_ip_block_recommendation", "simulated_account_notification"]
                 elif case.get("case_type") == "ransomware":
                     proposed_actions = ["simulated_host_isolation_recommendation", "simulated_process_termination_recommendation"]
+                elif case.get("case_type") == "malware":
+                    proposed_actions = ["simulated_file_quarantine_recommendation", "simulated_indicator_block_recommendation"]
                 else:
                     proposed_actions = ["simulated_email_quarantine", "simulated_sender_notification"]
                 case["response"] = {"status": "proposed", "proposal_version": 1, "proposal_hash": _proposal_hash(proposed_actions), "proposed_actions": proposed_actions, "execution": None, "history": []}
