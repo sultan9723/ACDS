@@ -155,15 +155,10 @@ writes during quiescence, reconciling late-arriving overlapping event windows,
 and not rejecting empty restored collections solely because Mongo had not
 materialized an implicit `_id_` index.
 
-The focused source/regression command still passed **45 tests, 9 warnings in
-14.32s**. The broader shared Mongo command was rerun with only
-`ACDS_MONGO_*` test variables so the configured application database remained
-distinct; it produced **12 passed, 1 failed, 1 warning in 134.97s**. The one
-failure is the existing email `test_mongo_stale_worker_cannot_overwrite_newer_recovery`:
-its newer resume returns successfully while the old worker also completes,
-where the test expects one `StateConflict`. This is outside the credential
-workflow changes and remains an open shared-recovery blocker; no assertion was
-weakened.
+The earlier shared Mongo result was **12 passed, 1 failed, 1 warning in
+134.97s**; the stale-worker failure and its cause are superseded by the
+closure evidence below. The focused source/regression command passed **45
+tests, 9 warnings in 14.32s**. No stale-worker assertion was weakened.
 
 - Browser click-through, Docker, and live customer deployment were not
   performed. Frontend evidence above is rendered test evidence, not browser
@@ -179,3 +174,57 @@ weakened.
   development, while customer operation must use the durable Mongo mode.
 - This does not establish production, enterprise, browser, Docker, or
   crash-recovery readiness.
+
+## Shared stale-worker closure — 2026-11-04
+
+The previously failing shared test was
+`backend/tests/integration/test_phishing_mongo_acceptance.py::test_mongo_stale_worker_cannot_overwrite_newer_recovery`.
+The original assertion required exactly one successful worker and exactly one
+`StateConflict`. The original shared run ended with 12 passed and 1 failed in
+134.97s; its sanitized result list showed both staggered `resume` workers
+returning `ok=True`.
+
+Root cause was timing in the acceptance harness: the second process could
+start while the first lease was still active, observe no claimable work, and
+still update the import document successfully. If it started after the
+five-second lease expiry, the same test passed. This was not evidence that
+credential reconciliation changed the production lease predicate.
+
+The helper now coordinates on durable Mongo state. It starts the first worker
+after its claim marker, starts recovery immediately, waits for the persisted
+lease to expire, requires a durable second claim marker, and uses bounded
+child-process joins. Worker diagnostics contain only operation, PID, and typed
+error names/messages. The production update remains lease-owner guarded, so
+the old worker cannot overwrite the newer owner's result.
+
+Evidence:
+
+The final credential command shape was:
+
+```powershell
+$env:ACDS_MONGO_ACCEPTANCE='1'; $env:ACDS_MONGO_TEST_URI='<authenticated local URI>'; $env:ACDS_MONGO_TEST_DB='acds_acceptance_<guid>'; $env:MONGO_URI=$env:ACDS_MONGO_TEST_URI; $env:DB_NAME=$env:ACDS_MONGO_TEST_DB; $env:PYTHONPATH='backend'; $env:PYTHONDONTWRITEBYTECODE='1'; C:\ACDS-checkpoint-ed93c58\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider backend/tests/integration/test_credential_workflow_mongo_acceptance.py
+```
+
+The URI placeholder represents credentials read from local configuration in
+memory; it was not printed. The final shared-suite command used the same
+authenticated isolated variables but only `ACDS_MONGO_TEST_URI` and
+`ACDS_MONGO_TEST_DB`, leaving the application database configuration distinct:
+
+```powershell
+C:\ACDS-checkpoint-ed93c58\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider backend/tests/integration/test_phishing_mongo_acceptance.py backend/tests/integration/test_phishing_backup_restore_mongo_acceptance.py
+```
+
+- Individual stale-worker test on a fresh authenticated isolated database: **1
+  passed in 23.05s**.
+- Three additional fresh-database repetitions: **3/3 passed** (25.55s,
+  24.36s, 24.40s); total assessment **4/4**.
+- Original shared order, email Mongo acceptance plus backup/restore: **13
+  passed, 1 warning in 136.86s**.
+- Fresh authenticated isolated credential Mongo acceptance: **4 passed in
+  35.34s**.
+- Focused backend regressions: **45 passed, 9 warnings in 14.32s**.
+
+Credential backup/quiescence and post-restore approval safety were verified
+separately. No claim is made that stale-worker recovery and backup locking were
+exercised in one transaction. Browser and Docker acceptance remain
+unverified.

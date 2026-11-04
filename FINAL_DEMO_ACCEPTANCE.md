@@ -170,6 +170,28 @@ evaluation is not claimed; the acceptance uses persisted explicit rule-based
 detection mode for synthetic login events. Failed-login patterns are not
 presented as confirmed compromise, and all response actions remain simulated.
 
+## Shared stale-worker closure addendum — 2026-11-04
+
+The prior 12-pass/1-fail shared Mongo result was reproduced as
+`test_mongo_stale_worker_cannot_overwrite_newer_recovery`. The failure was in
+the timing of the acceptance harness: the recovery worker could start before
+the first persisted lease expired, so it did not become owner and the old
+worker could still complete. The test now coordinates on persisted claim and
+lease state with bounded deadlines rather than arbitrary sleeps; its stale
+worker assertion is unchanged.
+
+Evidence: the individual test passed once in 23.05s and three additional
+fresh-database repetitions passed (25.55s, 24.36s, 24.40s). The original
+shared order then passed **13 tests with 1 warning in 136.86s**. The fresh
+authenticated isolated credential acceptance passed **4 tests in 35.34s**.
+The focused backend regression set passed **45 tests with 9 warnings in
+14.32s**. The warning is the existing FastAPI `regex` deprecation in the
+reports route. No product feature or enforcement behavior was added.
+
+This closes the demonstrated shared acceptance-harness defect. It does not
+establish browser, Docker, crash-recovery, production, or enterprise
+readiness; actual credential-model evaluation remains deferred.
+
 ## Credential reliability addendum — 2026-11-04
 
 Credential reliability acceptance is **PASS** on a fresh authenticated,
@@ -182,11 +204,11 @@ recommendations, shared imports/cases/audits, reports, and PDFs were included
 in the verified backup scope.
 
 Focused regressions remained **45 passed, 9 warnings**. The broader shared
-Mongo regression was **12 passed, 1 failed, 1 warning** because the existing
-email stale-worker test observed both workers completing where it expects a
-`StateConflict`; this remains a shared phishing recovery blocker and is not
-counted as credential acceptance. Browser and Docker acceptance remain
-unverified, and actual credential-model evaluation remains deferred.
+The earlier shared Mongo regression was **12 passed, 1 failed, 1 warning**
+because the existing email stale-worker test observed both workers completing
+where it expects a `StateConflict`; that superseded result is resolved by the
+shared stale-worker closure addendum below. Browser and Docker acceptance
+remain unverified, and actual credential-model evaluation remains deferred.
 
 ## Docker acceptance addendum — 2026-11-04
 

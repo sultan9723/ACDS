@@ -12,6 +12,7 @@ import os
 import tempfile
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict
 
@@ -81,7 +82,7 @@ def _mongo_worker(uri: str, database: str, collection_name: str, operation: str,
     module.IMPORT_COLLECTION = f"{collection_name}_imports"
     module.get_collection = lambda name: client[database][name]
     store = module.PhishingInvestigationStore(persistence_mode="mongo")
-    claim_marker = payload.get("_claim_marker") if operation == "resume_lease_expiry" else None
+    claim_marker = payload.get("_claim_marker")
     if claim_marker:
         original_claim = store.claim_import_record
         def claim_with_signal(*args, **kwargs):
@@ -102,6 +103,22 @@ def _mongo_worker(uri: str, database: str, collection_name: str, operation: str,
         elif operation == "get":
             value = service.get(payload["case_id"])
         elif operation in {"resume", "resume_slow", "resume_lease_expiry"}:
+            if payload.get("_wait_for_expiry"):
+                expiry_deadline = time.monotonic() + 15
+                while time.monotonic() < expiry_deadline:
+                    document = client[database][module.IMPORT_COLLECTION].find_one(
+                        {"import_id": payload["import_id"]},
+                        {"records.state": 1, "records.lease_at": 1},
+                    )
+                    record = (document or {}).get("records", [{}])[0]
+                    lease_at = record.get("lease_at")
+                    if lease_at:
+                        parsed = datetime.fromisoformat(str(lease_at).replace("Z", "+00:00"))
+                        if (datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)).total_seconds() >= module.IMPORT_LEASE_SECONDS:
+                            break
+                    time.sleep(0.1)
+                else:
+                    raise TimeoutError("durable import lease did not expire before recovery deadline")
             value = service.resume_import(payload["import_id"], actor)
         elif operation == "interrupt_before":
             def interrupt_before_processing(*args, **kwargs):
@@ -135,9 +152,9 @@ def _mongo_worker(uri: str, database: str, collection_name: str, operation: str,
             value = service.import_batch(payload["import_payload"], actor)
         else:
             raise ValueError(operation)
-        queue.put({"ok": True, "value": value})
+        queue.put({"ok": True, "operation": operation, "pid": os.getpid(), "value": value})
     except Exception as exc:  # return typed failure for race assertions
-        queue.put({"ok": False, "error": exc.__class__.__name__, "message": str(exc)})
+        queue.put({"ok": False, "operation": operation, "pid": os.getpid(), "error": exc.__class__.__name__, "message": str(exc)})
     finally:
         client.close()
 
@@ -221,7 +238,6 @@ def _run_staggered(context, first_args, second_args, claim_timeout_seconds=20):
     first_payload["_claim_marker"] = str(marker)
     first_args = (*first_args[:-1], first_payload)
     first = context.Process(target=_mongo_worker, args=(*first_args, queue))
-    second = context.Process(target=_mongo_worker, args=(*second_args, queue))
     first.start()
     deadline = time.monotonic() + claim_timeout_seconds
     while not marker.exists() and time.monotonic() < deadline:
@@ -231,13 +247,30 @@ def _run_staggered(context, first_args, second_args, claim_timeout_seconds=20):
             first.terminate()
             first.join(2)
         raise AssertionError("first recovery worker did not reach atomic claim before deadline")
+    second_marker = Path(tempfile.gettempdir()) / f"acds-recovery-{uuid.uuid4().hex}.new-owner"
+    second_payload = dict(second_args[-1])
+    second_payload["_claim_marker"] = str(second_marker)
+    second_payload["_wait_for_expiry"] = True
+    second_args = (*second_args[:-1], second_payload)
+    second = context.Process(target=_mongo_worker, args=(*second_args, queue))
     second.start()
+    claim_deadline = time.monotonic() + 8
+    while not second_marker.exists() and time.monotonic() < claim_deadline:
+        time.sleep(0.1)
+    if not second_marker.exists():
+        if second.is_alive():
+            second.terminate()
+            second.join(2)
+        if first.is_alive():
+            first.terminate()
+            first.join(2)
+        raise AssertionError(f"new recovery worker did not claim expired lease; first_exit={first.exitcode}; second_exit={second.exitcode}")
     for process in (first, second):
         process.join(20)
         if process.is_alive():
             process.terminate()
             process.join(2)
-            raise AssertionError("staggered recovery process timed out")
+            raise AssertionError(f"staggered recovery process timed out; exit_codes={[item.exitcode for item in (first, second)]}")
     return [queue.get(timeout=3), queue.get(timeout=3)]
 
 def test_mongo_unique_indexes_and_fresh_instance_reload(mongo_acceptance):
