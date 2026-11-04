@@ -66,6 +66,49 @@ No product defect was diagnosed because the application was not reachable and th
 
 Browser acceptance, Docker/runtime verification, restart recovery, and production readiness remain unverified.
 
+## Browser-observed submission failure investigation — 2026-11-04
+
+The host probes confirmed the frontend and backend were reachable, so the
+reported submission failure was reproduced without browser automation using
+the same local service endpoint and a newly signed local diagnostic admin
+request. The synthetic payload contained no customer data, credentials, or
+tokens in recorded output.
+
+| Check | Result | Evidence |
+|---|---|---|
+| `POST /api/v1/threats/investigations` | **FAIL** | HTTP 503, sanitized detail: `Durable phishing investigation write failed` |
+| Partial persistence from failed request | **PASS: none found** | Application `phishing_investigations` count was 1; the sole record was the separately created synthetic host diagnostic, not the live request identity. No failed-request case was printed or removed. |
+| Authenticated Mongo connectivity | **PASS** | Authenticated ping succeeded against the local service; database health reported connected. Credentials/URI were not printed. |
+| Backup-quiescence lock | **PASS: not blocking** | Read-only control lookup reported `absent`. No lock was removed. |
+| Current named investigation indexes | **PASS** | Read-only index listing contained `investigation_case_id`, `investigation_event_id`, and `investigation_updated_at`. |
+| Current source write path in isolated Mongo | **PASS** | `test_mongo_write_reuses_migration_named_indexes` passed against a unique authenticated `acds_acceptance_<guid>` database. |
+
+The live backend process is Docker-backed (`com.docker.backend`/WSL relay
+owns port 8000), while the frontend is the host Vite process. This was
+process inspection only; no Docker restart or command that changes services
+was performed. The live `/openapi.json` does not expose the current import
+routes, whereas the current source and frontend call them. The host-side
+current service, using the authenticated application Mongo connection,
+successfully completed the same canonical write path. Together these facts
+identify a stale backend process/image as the demonstrated runtime cause:
+the running backend has not loaded the current source that uses the migration
+index names. Its API-level exception is `PersistenceUnavailable`; its raw
+inner Mongo traceback was not accessible because the Docker CLI/log channel
+was unresponsive, so no more specific Mongo exception is claimed.
+
+The current source already contains the demonstrated index-name fix: it
+creates `investigation_case_id`, `investigation_event_id`, and the credential
+episode index using explicit migration-compatible names. The focused isolated
+regression protects this behavior against the prior generated-name conflict.
+
+### Required runtime action before retest
+
+An operator must load the current backend source/image through the existing
+startup procedure, then re-run the browser submission. This may require the
+normal backend image rebuild/restart; it was not performed here. Until that
+occurs and the browser request returns success, submission remains **FAIL** and
+the downstream browser steps remain **BLOCKED**, not passed.
+
 ## Operator walkthrough addendum — 2026-11-04
 
 The application availability probe succeeded read-only:

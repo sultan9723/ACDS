@@ -297,6 +297,23 @@ def test_mongo_unique_indexes_and_fresh_instance_reload(mongo_acceptance):
     assert unique_fields.get((("event.event_id", 1),)) is True
 
 
+def test_mongo_write_reuses_migration_named_indexes(mongo_acceptance):
+    """A migrated collection must not be recreated under generated names."""
+    collection = mongo_acceptance["client"][mongo_acceptance["database"]][mongo_acceptance["collection"]]
+    collection.create_index("case_id", unique=True, name="investigation_case_id")
+    collection.create_index("event.event_id", unique=True, name="investigation_event_id")
+
+    created = mongo_acceptance["service"].submit(
+        _submit_payload("mongo-migrated-index-write"),
+        {"id": "admin-1", "email": "admin@example.test", "role": "admin"},
+    )
+    assert created["event"]["event_id"] == "mongo-migrated-index-write"
+    assert {item["name"] for item in collection.list_indexes()} >= {
+        "investigation_case_id",
+        "investigation_event_id",
+    }
+
+
 def test_mongo_process_races_are_idempotent_and_conflicting(mongo_acceptance):
     context = multiprocessing.get_context("spawn")
     args = [(mongo_acceptance["uri"], mongo_acceptance["database"], mongo_acceptance["collection"], "submit", _submit_payload("mongo-race"),),

@@ -279,3 +279,28 @@ for ReportLab ASCII85/Flate streams. Independent PDF extractors and renderers
 were unavailable, so visual layout/readability is **UNVERIFIED**. Docker,
 browser, detector-effectiveness, restart/crash-recovery, and local-model
 evaluation remain unverified/deferred.
+
+## Live submission failure follow-up — 2026-11-04
+
+The frontend/backend host probes returned HTTP 200, but a sanitized synthetic
+`POST /api/v1/threats/investigations` returned **503** with
+`Durable phishing investigation write failed`. No partial case from that
+request was found. Authenticated Mongo ping succeeded, the quiescence lock was
+absent, and the application database already had the migration-compatible
+investigation indexes.
+
+The live backend is Docker-backed and its OpenAPI schema is missing current
+import routes that exist in the checked-out source. The current host service
+successfully wrote through the same authenticated Mongo path, and this focused
+isolated-Mongo check passed:
+
+```powershell
+python -u -m pytest -q --tb=short -p no:cacheprovider `
+  backend/tests/integration/test_phishing_mongo_acceptance.py::test_mongo_write_reuses_migration_named_indexes
+```
+
+Result: **1 passed, 1 warning, exit 0, 4.73s**, using a unique authenticated
+`acds_acceptance_<guid>` database. The source fix is already present; the
+running backend must load the current image/source before the browser
+submission can be retested. No restart was performed under the acceptance
+constraints. Browser submission remains **FAIL**, not passed.

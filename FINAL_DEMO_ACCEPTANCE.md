@@ -381,3 +381,12 @@ login, import, case mutation, PDF download, screenshot, console inspection, or
 network-panel inspection was performed by the agent. There is no new
 user-observed result in this session. Four-module browser acceptance remains
 **UNVERIFIED**; the exact manual checklist is in `SOC_BROWSER_ACCEPTANCE.md`.
+
+The reported synthetic email submission failure was separately reproduced at
+the live API: `POST /api/v1/threats/investigations` returned HTTP 503 with
+`Durable phishing investigation write failed`. No partial case from that
+request was found. Current source and an authenticated isolated-Mongo
+index-compatibility regression pass, but the live backend OpenAPI is stale
+relative to the source. Browser submission is therefore **FAIL pending a
+normal backend image/source reload**; no restart was performed. Downstream
+browser acceptance remains **BLOCKED**.
