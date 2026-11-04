@@ -257,3 +257,53 @@ Actual detector execution is heuristic/rule-based because the malware model
 artifact is absent. Browser, Docker, visual PDF, Mongo restart/crash recovery,
 and detector-effectiveness acceptance remain unverified. No real malware or
 enforcement action was used.
+
+## Four-module integrated pilot matrix — 2026-11-04
+
+The following results are fresh authenticated isolated-Mongo runs. Each module
+used a unique `acds_acceptance_<guid>` database and a separate temporary report
+directory; no run targeted `acds` and Mongo was not restarted.
+
+| Module | Import/detection/evidence | Queue/detail and controls | PDF/backup/reload | Result |
+|---|---|---|---|---|
+| Phishing | Email import, persisted detector evidence, idempotency, conflicts, failure/recovery | Assignment races, analyst decisions, proposal-bound approval, one simulated execution, auth/wrong-report checks | Shared backup/restore/replay and fresh-instance checks | **PASS: 13 tests, 1 warning, 121.35s** |
+| Credential stuffing | Login-event import, event-time windows, duplicates, out-of-order and overlapping batches | Assignment/approval/execution races, proposal invalidation, audit and permissions | Credential backup/restore, replay, historical approval safety, matching report | **PASS: 4 tests, 39.51s** |
+| Ransomware | Behavioral telemetry import, detector-only orchestration, persisted evidence/mode | Assignment stale conflict, approval/execution race, proposal invalidation, shared case controls | Quiesced backup/restore, replay, restored approval safety, matching report | **PASS: 3 tests, 28.21s** |
+| Malware | Metadata/behavior import, actual detector smoke test, heuristic mode, ordinary/suspicious/failed semantics | Shared case detail, assignment, classification, approval-gated simulation | Matching report, quiesced backup/restore, replay, independent worker races | **PASS: 1 Mongo test, 22.32s; focused host 9 passed** |
+
+The exact Mongo command shape was reused for each file, with credentials held in
+memory and never printed:
+
+```powershell
+$env:ACDS_MONGO_ACCEPTANCE='1'; $env:ACDS_MONGO_TEST_URI='<authenticated local URI>'; $env:ACDS_MONGO_TEST_DB='acds_acceptance_<guid>'; $env:PYTHONPATH='backend'; $env:PYTHONDONTWRITEBYTECODE='1'; C:\ACDS-checkpoint-ed93c58\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider <module integration test file>
+```
+
+Shared module isolation is supported by source and tests: cases carry explicit
+`case_type`, import processing carries explicit `event_kind`, report generation
+maps malware/ransomware/credential/phishing types separately, and queue/detail
+responses use persisted case IDs. The security suite verifies unauthorized
+case operations and wrong report association rejection. A single same-database
+four-module concurrency run was not separately performed; the evidence above
+is four fresh isolated module runs plus the shared cross-module regression set.
+
+## PDF verification status
+
+The acceptance suites verified report association, generated/downloadable PDF
+responses, and restored PDF files/checksums where their fixtures cover them.
+Text extraction for all four module PDFs was **UNVERIFIED**: no `pypdf`,
+`pdfplumber`, `PyPDF2`, `fitz`, `pdftotext`, `pdfinfo`, `mutool`, or `qpdf` was
+available, and no persistent generated PDFs were present outside the isolated
+test directories. Visual inspection was also **UNVERIFIED**. Therefore case
+identity, detector mode, evidence, analyst decision, and simulated-response
+wording were not claimed from PDF text; they remain verified only in persisted
+case/report metadata and API/service assertions.
+
+## Backup scope and remaining blockers
+
+The shared quiesced backup covers the four workflows' shared import, case,
+audit, assistant, report metadata, and report files. Legacy malware/ransomware
+`malware_scans`, `ransomware_scans`, and general `threats` collections, plus
+legacy demo-run collections, are not in that scoped phishing backup and are
+not claimed recovered by this pilot. Browser, Docker, Mongo restart/crash
+recovery, visual/PDF-text acceptance, and detector effectiveness remain open.
+This is not a production-readiness or enterprise-readiness decision.
