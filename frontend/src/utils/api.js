@@ -677,6 +677,9 @@ export const getRansomwareDemoRuns = async () =>
 export const getRansomwareDemoRun = async (runId) =>
   (await api.get(`/ransomware/demo/runs/${encodeURIComponent(runId)}`)).data;
 
+export const importRansomwareTelemetry = async (payload) =>
+  (await api.post("/ransomware/investigations/import", payload)).data;
+
 // ==================== REPORTS API ====================
 
 export const generateReport = async (reportType, options = {}) => {

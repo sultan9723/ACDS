@@ -192,6 +192,23 @@ This closes the demonstrated shared acceptance-harness defect. It does not
 establish browser, Docker, crash-recovery, production, or enterprise
 readiness; actual credential-model evaluation remains deferred.
 
+## Ransomware workflow addendum — 2026-11-04
+
+The ransomware slice now has an authenticated versioned behavioral telemetry
+import into the shared investigation/case, audit, approval, simulated-response,
+and PDF services. Focused workflow tests passed **7 tests with 1 warning**;
+the isolated authenticated Mongo workflow passed **2 tests in 10.12s**,
+including independent-process duplicate imports, fresh service reload,
+quiesced backup, isolated restore, replay idempotency, and restored approval
+safety. The cross-module host regressions passed **104 tests with 9 warnings**.
+
+The local ransomware model artifact is absent, so heuristic mode was observed;
+model-based ransomware effectiveness remains deferred. Browser, Docker,
+Mongo restart/crash recovery, and visual PDF acceptance remain unverified.
+The workflow uses detector-only orchestrator mode until the existing shared
+analyst decision and approval gates authorize a simulated response. No real
+enforcement is enabled.
+
 ## Credential reliability addendum — 2026-11-04
 
 Credential reliability acceptance is **PASS** on a fresh authenticated,

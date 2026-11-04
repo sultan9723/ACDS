@@ -207,7 +207,8 @@ class RansomwareOrchestratorAgent:
         self,
         command: str,
         command_id: Optional[str] = None,
-        source_host: Optional[str] = None
+        source_host: Optional[str] = None,
+        include_response: bool = True,
     ) -> Dict[str, Any]:
         """
         Process a command through the full ransomware detection pipeline.
@@ -288,7 +289,7 @@ class RansomwareOrchestratorAgent:
                 if detection_result else False
             )
 
-            if is_ransomware and self.response_agent:
+            if is_ransomware and include_response and self.response_agent:
                 result.lifecycle_state = self.STATE_RESPONDED
                 actions_taken.append("Initiating automated response actions")
 
@@ -305,6 +306,9 @@ class RansomwareOrchestratorAgent:
                 response_actions = response_result.get('actions_executed', [])
                 actions_taken.extend([f"Response: {a}" for a in response_actions])
 
+            elif is_ransomware and not include_response:
+                actions_taken.append("Response deferred pending shared case approval")
+                result.lifecycle_state = self.STATE_ANALYZING
             else:
                 if not is_ransomware:
                     actions_taken.append("No response needed — command is safe")

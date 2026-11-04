@@ -454,7 +454,7 @@ class PhishingInvestigationStore:
         # Provenance includes the submitting actor, which must not make a
         # retry of the same event key conflict.  Identity is recorded on the
         # case/audit trail; payload equivalence is based on the event fields.
-        comparable = ("event_id", "event_time", "source", "source_namespace", "source_record_id", "email_id", "sender", "recipient", "subject", "content")
+        comparable = ("event_kind", "event_id", "event_time", "source", "source_namespace", "source_record_id", "email_id", "sender", "recipient", "subject", "content", "host_id", "process_id", "process_name", "user", "command", "behavior", "observed_evidence", "account", "source_ip", "login_outcome")
         return all(existing_event.get(key) == incoming.get(key) for key in comparable)
 
     def save_new(self, case: Dict[str, Any]) -> Dict[str, Any]:
@@ -803,6 +803,115 @@ class PhishingInvestigationService:
         stored = self.store.save_new(case)
         return {"event_id": event["event_id"], "case": stored, "case_id": stored.get("case_id"), "detection": detection_result, "episode_id": episode_id}
 
+    def submit_ransomware(self, payload: Dict[str, Any], actor: Dict[str, Any]) -> Dict[str, Any]:
+        """Persist one inert behavioral telemetry event through the shared case path."""
+        required = ("event_id", "event_time", "host_id", "process_id", "process_name", "command")
+        if any(not str(payload.get(field) or "").strip() for field in required):
+            raise ValueError("event_id, event_time, host_id, process_id, process_name, and command are required")
+        command = str(payload["command"]).strip()
+        if len(command) > 20_000:
+            raise ValueError("command must be at most 20000 characters")
+        event = {
+            "schema_version": payload.get("schema_version", "ransomware-telemetry-1.0"),
+            "event_kind": "ransomware_behavior",
+            "event_id": str(payload["event_id"]),
+            "event_time": payload["event_time"],
+            "ingested_at": utc_now(),
+            "source": payload.get("source") or "ransomware_telemetry_api",
+            "source_namespace": str(payload.get("source_namespace") or payload.get("source") or "ransomware_telemetry_api"),
+            "source_record_id": payload.get("source_record_id") or payload["event_id"],
+            "source_event_id": payload.get("source_event_id") or payload["event_id"],
+            "provenance": payload.get("provenance") or {},
+            "host_id": str(payload["host_id"]),
+            "process_id": str(payload["process_id"]),
+            "process_name": str(payload["process_name"]),
+            "user": payload.get("user"),
+            "command": command,
+            "behavior": copy.deepcopy(payload.get("behavior") or {}),
+            "observed_evidence": list(payload.get("observed_evidence") or []),
+        }
+        existing = self.store.find_by_event(event["event_id"])
+        if existing:
+            if not self.store._same_event(existing, event):
+                raise EventConflict("event_id is already associated with a different payload")
+            return {"event_id": event["event_id"], "case": existing, "case_id": existing.get("case_id"), "duplicate": True}
+        try:
+            try:
+                from agents.ransomware_orchestrator_agent import get_ransomware_orchestrator_agent
+            except ImportError:
+                from backend.agents.ransomware_orchestrator_agent import get_ransomware_orchestrator_agent
+            orchestrator = get_ransomware_orchestrator_agent()
+            result = orchestrator.process_command(command, event["event_id"], event["host_id"], include_response=False)
+            pipeline = result.get("pipeline_results") or {}
+            detection = pipeline.get("detection") or {}
+            if result.get("status") == "error" or detection.get("status") in {"error", "failed"} or not isinstance(detection.get("is_ransomware"), bool):
+                raise RuntimeError(detection.get("error") or result.get("error") or "Ransomware detection did not produce a valid assessment")
+            mode = "model" if detection.get("model_used") in {"ml_model", "model"} else "heuristic" if detection.get("model_used") == "rule_based" else "unavailable"
+            evidence = list(event["observed_evidence"])
+            evidence.extend((detection.get("features") or {}).get("suspicious_keywords", []))
+            explanation = pipeline.get("explainability") or {}
+            evidence.extend(explanation.get("evidence") or explanation.get("detected_indicators") or [])
+            case = {
+                "schema_version": SCHEMA_VERSION,
+                "case_type": "ransomware",
+                "case_id": f"case_{uuid.uuid4().hex}",
+                "correlation_id": f"corr_{uuid.uuid4().hex}",
+                "event": event,
+                "owner": actor_record(actor),
+                "assignment_version": 0,
+                "status": "detected",
+                "analyst_notes": [],
+                "decision_history": [],
+                "response": {"status": "not_proposed", "execution": None, "history": []},
+                "report": {"status": "not_requested", "report_id": None, "case_version": None, "case_updated_at": None, "requested_at": None, "generated_at": None, "error": None},
+                "report_id": None,
+                "created_at": utc_now(),
+                "updated_at": utc_now(),
+                "detection": {
+                    "is_ransomware": detection["is_ransomware"],
+                    "confidence": detection.get("confidence"),
+                    "risk_score": detection.get("risk_score"),
+                    "severity": detection.get("severity"),
+                    "mode": mode,
+                    "model_used": detection.get("model_used"),
+                    "detector_version": getattr(orchestrator, "VERSION", "ransomware-rules-1.0"),
+                    "status": "completed",
+                },
+                "evidence": {
+                    "items": evidence,
+                    "observed_facts": {"host_id": event["host_id"], "process_id": event["process_id"], "process_name": event["process_name"], "behavior": event["behavior"]},
+                    "event_time": event["event_time"],
+                    "ingested_at": event["ingested_at"],
+                    "provenance": event["provenance"],
+                    "pipeline": json_safe(pipeline),
+                    "limitations": ["Behavioral telemetry is inert metadata; suspicious behavior is not proof of a completed ransomware attack."],
+                },
+                "pipeline_trace": json_safe(result),
+                "audit_events": [],
+            }
+            self._audit(case, "ransomware_detection_completed", actor, "ransomware" if detection["is_ransomware"] else "not_confirmed", {"mode": mode, "detector_version": case["detection"]["detector_version"]})
+        except Exception as exc:
+            case = {
+                "schema_version": SCHEMA_VERSION,
+                "case_type": "ransomware",
+                "case_id": f"case_{uuid.uuid4().hex}",
+                "correlation_id": f"corr_{uuid.uuid4().hex}",
+                "event": event,
+                "owner": actor_record(actor),
+                "assignment_version": 0,
+                "status": "detection_failed",
+                "analyst_notes": [], "decision_history": [],
+                "response": {"status": "not_proposed", "execution": None, "history": []},
+                "report": {"status": "not_requested", "report_id": None, "case_version": None, "case_updated_at": None, "requested_at": None, "generated_at": None, "error": None},
+                "report_id": None, "created_at": utc_now(), "updated_at": utc_now(),
+                "detection": {"status": "failed", "error": str(exc), "mode": "unavailable", "detector_version": "ransomware-rules-1.0"},
+                "evidence": {"items": [], "status": "unavailable", "limitations": ["Detection failed; this event was not classified safe."]},
+                "audit_events": [],
+            }
+            self._audit(case, "ransomware_detection_failed", actor, "failed", {"error_type": exc.__class__.__name__})
+        stored = self.store.save_new(case)
+        return {"event_id": event["event_id"], "case": stored, "case_id": stored.get("case_id"), "detection": stored.get("detection"), "duplicate": False}
+
     def generate_report(self, case_id: str, actor: Dict[str, Any]) -> Dict[str, Any]:
         """Generate or retry the case's shared PDF report idempotently."""
         with self.store._lock:
@@ -856,10 +965,11 @@ class PhishingInvestigationService:
                     "response": response,
                 }
                 is_credential = case.get("case_type") == "credential_stuffing"
+                is_ransomware = case.get("case_type") == "ransomware"
                 event = case.get("event") or {}
                 threat_data = {
                     "threat_id": case_id,
-                    "type": "credential_stuffing" if is_credential else "phishing",
+                    "type": "ransomware" if is_ransomware else "credential_stuffing" if is_credential else "phishing",
                     "severity": detection.get("severity", "UNKNOWN"),
                     "confidence": detection.get("confidence", 0),
                     "status": case.get("status"),
@@ -869,6 +979,12 @@ class PhishingInvestigationService:
                     "account": event.get("account"),
                     "source_ip": event.get("source_ip"),
                     "login_outcome": event.get("login_outcome"),
+                    "command": event.get("command"),
+                    "command_id": event.get("event_id"),
+                    "source_host": event.get("host_id"),
+                    "process_name": event.get("process_name"),
+                    "user": event.get("user"),
+                    "behavior_categories": ((case.get("detection") or {}).get("features") or {}).get("suspicious_keywords", []),
                     "detected_at": case.get("created_at"),
                 }
                 report = get_incident_report_generator().generate_incident_report(
@@ -954,6 +1070,17 @@ class PhishingInvestigationService:
                     "source_ip": input_record.get("source_ip"),
                     "login_outcome": input_record.get("login_outcome"),
                 })
+            elif current.get("event_kind") == "ransomware_behavior":
+                event_payload.update({
+                    "event_kind": "ransomware_behavior",
+                    "host_id": input_record.get("host_id"),
+                    "process_id": input_record.get("process_id"),
+                    "process_name": input_record.get("process_name"),
+                    "user": input_record.get("user"),
+                    "command": input_record.get("command"),
+                    "behavior": input_record.get("behavior") or {},
+                    "observed_evidence": input_record.get("observed_evidence") or [],
+                })
             try:
                 if current.get("event_kind") == "credential_login":
                     all_events = []
@@ -969,6 +1096,12 @@ class PhishingInvestigationService:
                     outcome_data = self.submit_credential(event_payload, actor, additional_events=all_events)
                     case = outcome_data.get("case")
                     outcome = "duplicate" if prior or outcome_data.get("duplicate_episode") else ("completed" if case else "completed")
+                    result = {"state": outcome, "outcome": outcome, "case_id": outcome_data.get("case_id"), "status": (case or {}).get("status"), "detection_mode": ((case or {}).get("detection") or {}).get("mode")}
+                elif current.get("event_kind") == "ransomware_behavior":
+                    prior = self.store.find_by_event(event_id)
+                    outcome_data = self.submit_ransomware(event_payload, actor)
+                    case = outcome_data.get("case")
+                    outcome = "duplicate" if prior or outcome_data.get("duplicate") else "completed"
                     result = {"state": outcome, "outcome": outcome, "case_id": outcome_data.get("case_id"), "status": (case or {}).get("status"), "detection_mode": ((case or {}).get("detection") or {}).get("mode")}
                 else:
                     prior = self.store.find_by_event(event_id)
@@ -1137,7 +1270,13 @@ class PhishingInvestigationService:
             expected_status = case.get("status")
             if expected_status not in {"detected", "under_review"}:
                 raise ValueError(f"Analyst decision is not allowed while case is {case.get('status')}")
-            positive_detection = case.get("detection", {}).get("is_credential_stuffing") if case.get("case_type") == "credential_stuffing" else case.get("detection", {}).get("is_phishing")
+            positive_detection = (
+                case.get("detection", {}).get("is_credential_stuffing")
+                if case.get("case_type") == "credential_stuffing"
+                else case.get("detection", {}).get("is_ransomware")
+                if case.get("case_type") == "ransomware"
+                else case.get("detection", {}).get("is_phishing")
+            )
             if decision == "true_positive" and not positive_detection:
                 raise ValueError("A true-positive response requires a completed positive detection")
             if case.get("status") == "detected":
@@ -1148,7 +1287,12 @@ class PhishingInvestigationService:
                 case.setdefault("analyst_notes", []).append({"text": notes, "actor": actor_record(actor), "timestamp": decision_entry["timestamp"]})
             if decision == "true_positive":
                 self._transition(case, "response_pending")
-                proposed_actions = ["simulated_ip_block_recommendation", "simulated_account_notification"] if case.get("case_type") == "credential_stuffing" else ["simulated_email_quarantine", "simulated_sender_notification"]
+                if case.get("case_type") == "credential_stuffing":
+                    proposed_actions = ["simulated_ip_block_recommendation", "simulated_account_notification"]
+                elif case.get("case_type") == "ransomware":
+                    proposed_actions = ["simulated_host_isolation_recommendation", "simulated_process_termination_recommendation"]
+                else:
+                    proposed_actions = ["simulated_email_quarantine", "simulated_sender_notification"]
                 case["response"] = {"status": "proposed", "proposal_version": 1, "proposal_hash": _proposal_hash(proposed_actions), "proposed_actions": proposed_actions, "execution": None, "history": []}
             elif decision == "false_positive":
                 self._transition(case, "closed")

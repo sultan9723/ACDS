@@ -8,11 +8,12 @@ Pipeline: Detection → Explainability → Orchestrator → Response
 """
 
 import time
+import json
 import random
 from typing import Any, Dict, Optional, List
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -92,6 +93,31 @@ class RansomwareDemoRunRequest(BaseModel):
     scenario_version: str = Field(..., min_length=1)
 
 
+class RansomwareTelemetryRecord(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    source_record_id: str = Field(..., min_length=1, max_length=200)
+    event_id: str = Field(..., min_length=1, max_length=200)
+    event_time: datetime
+    host_id: str = Field(..., min_length=1, max_length=200)
+    process_id: str = Field(..., min_length=1, max_length=100)
+    process_name: str = Field(..., min_length=1, max_length=512)
+    user: Optional[str] = Field(None, max_length=320)
+    command: str = Field(..., min_length=1, max_length=20_000)
+    behavior: Dict[str, Any] = Field(default_factory=dict)
+    observed_evidence: List[str] = Field(default_factory=list, max_length=50)
+
+
+class RansomwareTelemetryBatchRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    schema_version: str = Field("1.0", pattern=r"^1\.0$")
+    import_id: str = Field(..., min_length=1, max_length=200)
+    source: str = Field(..., min_length=1, max_length=128)
+    provenance: Dict[str, str] = Field(default_factory=dict)
+    records: List[RansomwareTelemetryRecord] = Field(..., min_length=1, max_length=100)
+
+
 # =============================================================================
 # Import Services — Orchestrator-based architecture
 # =============================================================================
@@ -112,6 +138,7 @@ try:
         get_ransomware_incident_report_service,
     )
     from services.ransomware_demo_service import RansomwareDemoService
+    from services.phishing_investigation_service import EventConflict, PersistenceUnavailable, get_phishing_investigation_service
     from api.routes.auth import get_current_user
 except ImportError:
     try:
@@ -130,6 +157,7 @@ except ImportError:
             get_ransomware_incident_report_service,
         )
         from backend.services.ransomware_demo_service import RansomwareDemoService
+        from backend.services.phishing_investigation_service import EventConflict, PersistenceUnavailable, get_phishing_investigation_service
         from backend.api.routes.auth import get_current_user
     except ImportError:
         get_ransomware_service = None
@@ -142,6 +170,9 @@ except ImportError:
         get_ransomware_response_orchestration_service = None
         get_ransomware_incident_report_service = None
         RansomwareDemoService = None
+        EventConflict = RuntimeError
+        PersistenceUnavailable = RuntimeError
+        get_phishing_investigation_service = None
         get_current_user = None
         MassEncryptionDetector = None
         FileActivity = None
@@ -323,6 +354,74 @@ async def get_ransomware_demo_run(run_id: str):
         raise HTTPException(status_code=404, detail=str(exc))
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
+
+
+async def _read_ransomware_import(request: Request) -> RansomwareTelemetryBatchRequest:
+    chunks = []
+    size = 0
+    max_bytes = 2 * 1024 * 1024
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > max_bytes:
+            raise HTTPException(status_code=413, detail=f"Telemetry import exceeds {max_bytes} bytes")
+        chunks.append(chunk)
+    try:
+        payload = json.loads(b"".join(chunks).decode("utf-8"))
+        parsed = RansomwareTelemetryBatchRequest.model_validate(payload)
+        if len(parsed.provenance) > 32 or any(len(str(key)) > 128 or len(str(value)) > 512 for key, value in parsed.provenance.items()):
+            raise ValueError("provenance is limited to 32 bounded entries")
+        return parsed
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=422, detail="Telemetry import must be valid UTF-8 JSON") from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="Invalid ransomware telemetry import payload") from exc
+
+
+@router.post("/investigations/import", status_code=201)
+async def import_ransomware_telemetry(request: Request, current_user: dict = Depends(get_current_user)):
+    if str(current_user.get("role", "user")) not in {"admin", "analyst"}:
+        raise HTTPException(status_code=403, detail="Analyst or admin role required for telemetry import")
+    payload = await _read_ransomware_import(request)
+    try:
+        imported, idempotent = get_phishing_investigation_service().import_batch(
+            payload.model_dump(mode="json"), current_user, event_kind="ransomware_behavior"
+        )
+        return {"success": True, "import": imported, "idempotent": idempotent, "processing": "synchronous", "contract": "ransomware-telemetry-1.0"}
+    except EventConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PersistenceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Ransomware telemetry import failed") from exc
+
+
+@router.get("/investigations/import/{import_id}")
+async def get_ransomware_telemetry_import(import_id: str, current_user: dict = Depends(get_current_user)):
+    if str(current_user.get("role", "user")) not in {"admin", "analyst"}:
+        raise HTTPException(status_code=403, detail="Analyst or admin role required for import status")
+    imported = get_phishing_investigation_service().get_import(import_id)
+    if not imported or imported.get("event_kind") != "ransomware_behavior":
+        raise HTTPException(status_code=404, detail="Ransomware telemetry import not found")
+    return {"success": True, "import": imported}
+
+
+@router.post("/investigations/import/{import_id}/resume")
+async def resume_ransomware_telemetry_import(import_id: str, current_user: dict = Depends(get_current_user)):
+    if str(current_user.get("role", "user")) not in {"admin", "analyst"}:
+        raise HTTPException(status_code=403, detail="Analyst or admin role required for import recovery")
+    try:
+        imported = get_phishing_investigation_service().resume_import(import_id, current_user)
+        if imported.get("event_kind") != "ransomware_behavior":
+            raise KeyError(import_id)
+        return {"success": True, "import": imported, "processing": "synchronous_resume"}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Ransomware telemetry import not found") from exc
+    except (EventConflict, PersistenceUnavailable) as exc:
+        raise HTTPException(status_code=409 if isinstance(exc, EventConflict) else 503, detail=str(exc)) from exc
 
 
 @router.post("/scan")
