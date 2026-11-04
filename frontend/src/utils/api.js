@@ -473,6 +473,144 @@ export const getCredentialStuffingDemoScenarios = async () => {
   return response.data;
 };
 
+export const getPhishingEmailImport = async (importId) => {
+  try {
+    const response = await api.get(`/threats/investigations/import/${encodeURIComponent(importId)}`);
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Import status unavailable" };
+  }
+};
+
+export const resumePhishingEmailImport = async (importId) => {
+  try {
+    const response = await api.post(`/threats/investigations/import/${encodeURIComponent(importId)}/resume`);
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Import recovery failed" };
+  }
+};
+
+export const importPhishingEmailBatch = async (payload) => {
+  try {
+    const response = await api.post("/threats/investigations/import", payload);
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Email import failed" };
+  }
+};
+
+export const submitPhishingInvestigation = async (payload) => {
+  try {
+    const response = await api.post("/threats/investigations", payload);
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Investigation submission failed" };
+  }
+};
+
+export const fetchPhishingInvestigation = async (caseId) => {
+  try {
+    const response = await api.get(`/threats/investigations/${caseId}`);
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Investigation reload failed" };
+  }
+};
+
+export const generatePhishingInvestigationReport = async (caseId) => {
+  try {
+    const response = await api.post(`/threats/investigations/${caseId}/report`);
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Report generation failed; retry is available" };
+  }
+};
+
+export const downloadPhishingInvestigationReport = async (caseId) => {
+  try {
+    const response = await api.get(`/threats/investigations/${caseId}/report/download`, { responseType: "blob" });
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Report download failed" };
+  }
+};
+
+export const fetchPhishingInvestigationQueue = async (params = {}) => {
+  try {
+    const response = await api.get("/threats/investigations", { params });
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Investigation queue load failed" };
+  }
+};
+
+export const assignPhishingInvestigation = async (caseId, assigneeId, expectedAssignmentVersion) => {
+  try {
+    const response = await api.post(`/threats/investigations/${caseId}/assignment`, {
+      assignee_id: assigneeId || null,
+      expected_assignment_version: expectedAssignmentVersion,
+    });
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Case assignment failed" };
+  }
+};
+
+export const submitPhishingDecision = async (caseId, decision, notes = "") => {
+  try {
+    const response = await api.post(`/threats/investigations/${caseId}/decision`, { decision, notes });
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Analyst decision failed" };
+  }
+};
+
+export const approvePhishingResponse = async (caseId, approved, notes = "") => {
+  try {
+    const response = await api.post(`/threats/investigations/${caseId}/response/approval`, { approved, notes });
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Response approval failed" };
+  }
+};
+
+export const executePhishingResponse = async (caseId) => {
+  try {
+    const response = await api.post(`/threats/investigations/${caseId}/response/execute`);
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Simulated response failed" };
+  }
+};
+
+
+export const startPhishingInvestigationAssistant = async (caseId, requestKey = "") => {
+  try {
+    const response = await api.post(`/threats/investigations/${encodeURIComponent(caseId)}/assistant/runs`, { request_key: requestKey || undefined });
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Assistant run failed" };
+  }
+};
+
+export const fetchPhishingInvestigationAssistant = async (runId) => {
+  try {
+    const response = await api.get(`/threats/investigations/assistant/runs/${encodeURIComponent(runId)}`);
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Assistant status unavailable" };
+  }
+};
+
+export const cancelPhishingInvestigationAssistant = async (runId) => {
+  try {
+    const response = await api.post(`/threats/investigations/assistant/runs/${encodeURIComponent(runId)}/cancel`);
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Assistant cancellation failed" };
+  }
+};
 export const runCredentialStuffingDemo = async (scenarioId, scenarioVersion) => {
   const response = await api.post("/credential-stuffing/demo/runs", {
     scenario_id: scenarioId,

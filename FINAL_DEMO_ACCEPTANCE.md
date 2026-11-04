@@ -103,7 +103,7 @@ PASS; live-instance rehearsal, Docker/browser verification, crash/snapshot
 recovery, backup encryption/authentication restoration, and deferred
 local-model evaluation remain BLOCKED or DEFERRED. Single-organization
 multitenant isolation is a future capability, not a pilot gate. Current HEAD remains
-`956ebf00ac5d77da174ac1575bf04cfbd6c406ef`.
+`9a922ddfc1f9f9845f5d92e4a2c3db3431a39890`.
 
 ## Backup/restore gate (current local evidence)
 
@@ -125,4 +125,29 @@ writer blocking/resume, and role-boundary tests. Future/blocked gates include
 live operational rehearsal, Mongo snapshot/crash recovery, encrypted backup
 handling, authentication/configuration restoration, Docker/browser
 verification, and deferred local-model evaluation. Current HEAD remains
-`956ebf00ac5d77da174ac1575bf04cfbd6c406ef`.
+`9a922ddfc1f9f9845f5d92e4a2c3db3431a39890`.
+
+## Installation acceptance addendum — 2026-11-04
+
+The corrected release candidate is `9a922ddfc1f9f9845f5d92e4a2c3db3431a39890`; target checkpoint `ed93c58f88e36968988138bb1508d614f2ffecc0` remains distinct. The working tree also contains uncommitted report-association fixes and pre-existing source, runtime, report, and handoff changes listed by `git status`; none were discarded.
+
+Candidate-only evidence, using a fresh authenticated `acds_install_accept_<guid>` Mongo database, separate report directory, and loopback port `18081`:
+
+- Focused phishing/index/deferred-response tests: **41 passed, 5 warnings in 9.28s**.
+- Candidate startup: **PASS**; migrations 001–012 completed and model loading logged successfully.
+- Login and `/auth/me`: **PASS** (HTTP 200).
+- Import: **PASS** (HTTP 201), with persisted case/evidence.
+- Assignment, analyst classification, response approval, and simulated response: **PASS** (HTTP 200 each).
+- Final state: `response_completed`; response state: `simulated_completed`.
+- Fresh candidate process reload: **PASS** (HTTP 200, evidence present).
+- Isolated Mongo backup/validation/restore and safety suite: **4 passed in 53.56s**.
+- Matching investigation PDF on the pre-fix candidate: **BLOCKED** because reporting was never requested by the deferred path.
+- Matching investigation PDF after the uncommitted fix: **PASS** on isolated authenticated Mongo. Final rerun used loopback port `18083`; generation/download returned 200 with a `%PDF-` header, unauthenticated access returned 401, wrong report association returned 404, and a fresh candidate process downloaded the same associated report successfully. Report failure/retry and duplicate-safe deterministic association passed focused tests without changing completed response status.
+
+The earlier disk-exhausted checkpoint API result remains inconclusive and is not counted as a checkpoint pass. Docker and browser acceptance remain unverified; local-model evaluation remains deferred. This record does not declare production or enterprise readiness.
+
+## Release-candidate reproducibility addendum — 2026-11-04
+
+The corrected candidate remains `9a922ddfc1f9f9845f5d92e4a2c3db3431a39890` plus the scoped uncommitted report fixes before the checkpoint commit. `requirements-lock.txt` now records 99 exact packages resolved from the isolated Python 3.12.0 Windows x86_64 environment; the lock comparison had zero mismatches and `pip check` reported no broken requirements. The lock is not evidence for Linux or Docker compatibility.
+
+The saved phishing model loaded and performed direct synthetic inference with `model_used=true`; the local investigation assistant/model evaluation remains deferred. The generated report was downloaded with a matching case association and `%PDF-` header, but field extraction and visual rendering remain **unverified** because no PDF extraction/rendering tool was available. Browser acceptance remains open, Docker remains unverified, and this document does not declare production readiness.

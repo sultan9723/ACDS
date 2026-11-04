@@ -10,11 +10,12 @@ Pipeline: Detection → Explainability → Orchestrator → Response
 import time
 import logging
 import json
+from pathlib import Path
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 
 try:
@@ -823,6 +824,69 @@ async def get_phishing_investigation(case_id: str, current_user: dict = Depends(
     if not case:
         raise HTTPException(status_code=404, detail="Investigation not found")
     return {"success": True, "case": case}
+
+
+def _case_report_metadata(case: dict, case_id: str) -> tuple[dict, str]:
+    report_id = (case.get("report") or {}).get("report_id") or case.get("report_id")
+    if not report_id:
+        raise HTTPException(status_code=404, detail="No report has been generated for this investigation")
+    try:
+        from services.incident_report_generator import get_incident_report_generator
+    except ImportError:
+        from backend.services.incident_report_generator import get_incident_report_generator
+    generator = get_incident_report_generator()
+    report = generator.get_report_by_id(report_id)
+    if not report or report.get("threat_id") != case_id:
+        raise HTTPException(status_code=404, detail="Report is not associated with this investigation")
+    filepath = report.get("filepath")
+    root = Path(generator.reports_dir).resolve()
+    if not filepath:
+        raise HTTPException(status_code=404, detail="Report file not found")
+    candidate = Path(filepath).resolve()
+    if root not in candidate.parents or candidate.name != str(report.get("filename") or "") or not candidate.is_file():
+        raise HTTPException(status_code=404, detail="Report file not found")
+    return report, str(candidate)
+
+
+@router.post("/investigations/{case_id}/report")
+async def generate_phishing_investigation_report(case_id: str, current_user: dict = Depends(get_current_user)):
+    """Generate or retry the shared PDF for a persisted investigation."""
+    if str(current_user.get("role", "user")) not in {"admin", "analyst"}:
+        raise HTTPException(status_code=403, detail="Analyst or admin role required for report generation")
+    try:
+        case = await run_in_threadpool(get_phishing_investigation_service().generate_report, case_id, current_user)
+        report = (case.get("report") or {}).copy()
+        report.pop("error", None)
+        return {"success": True, "case": case, "report": report}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Investigation not found") from exc
+    except PersistenceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Report generation failed; retry is available") from exc
+
+
+@router.get("/investigations/{case_id}/report")
+async def get_phishing_investigation_report(case_id: str, current_user: dict = Depends(get_current_user)):
+    if str(current_user.get("role", "user")) not in {"admin", "analyst"}:
+        raise HTTPException(status_code=403, detail="Analyst or admin role required for report access")
+    case = get_phishing_investigation_service().get(case_id)
+    if not case:
+        raise HTTPException(status_code=404, detail="Investigation not found")
+    report, _ = _case_report_metadata(case, case_id)
+    safe_report = {key: value for key, value in report.items() if key not in {"filepath"}}
+    return {"success": True, "report": safe_report}
+
+
+@router.get("/investigations/{case_id}/report/download")
+async def download_phishing_investigation_report(case_id: str, current_user: dict = Depends(get_current_user)):
+    if str(current_user.get("role", "user")) not in {"admin", "analyst"}:
+        raise HTTPException(status_code=403, detail="Analyst or admin role required for report access")
+    case = get_phishing_investigation_service().get(case_id)
+    if not case:
+        raise HTTPException(status_code=404, detail="Investigation not found")
+    report, filepath = _case_report_metadata(case, case_id)
+    return FileResponse(path=filepath, media_type="application/pdf", filename=report["filename"])
 
 
 @router.post("/investigations/{case_id}/decision")

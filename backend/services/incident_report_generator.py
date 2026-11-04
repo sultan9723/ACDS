@@ -51,11 +51,15 @@ class IncidentReportGenerator:
         """Initialize the report generator."""
         # Set default reports directory
         if reports_dir is None:
-            # Go up from backend/services to project root, then to reports
-            self.reports_dir = os.path.join(
-                os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
-                "reports"
-            )
+            configured_reports_dir = os.getenv("INCIDENT_REPORTS_DIR")
+            if configured_reports_dir:
+                self.reports_dir = configured_reports_dir
+            else:
+                # Go up from backend/services to project root, then to reports
+                self.reports_dir = os.path.join(
+                    os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
+                    "reports"
+                )
         else:
             self.reports_dir = reports_dir
         
@@ -94,7 +98,8 @@ class IncidentReportGenerator:
     def generate_incident_report(
         self,
         threat_data: Dict[str, Any],
-        pipeline_results: Dict[str, Any] = None
+        pipeline_results: Dict[str, Any] = None,
+        report_id: Optional[str] = None,
     ) -> Optional[IncidentReport]:
         """
         Generate a professionally structured PDF incident report for any detected threat.
@@ -131,9 +136,10 @@ class IncidentReportGenerator:
             pass
         
         try:
-            # Generate unique report ID
-            report_id = f"RPT-{uuid.uuid4().hex[:8].upper()}"
             threat_id = threat_data.get("threat_id", threat_data.get("incident_id", f"THR-{uuid.uuid4().hex[:8].upper()}"))
+            # Callers that own an idempotency key provide a deterministic ID.
+            # Legacy callers retain the original unique-ID behavior.
+            report_id = report_id or f"RPT-{uuid.uuid4().hex[:8].upper()}"
             
             # Detect threat type from data
             threat_type = self._detect_threat_type(threat_data, pipeline_results)
@@ -229,6 +235,7 @@ class IncidentReportGenerator:
             for field in ("run_id", "scenario_id", "scenario_version"):
                 if threat_data.get(field) is not None:
                     report_dict[field] = threat_data[field]
+            self._reports_metadata = [item for item in self._reports_metadata if item.get("report_id") != report_id]
             self._reports_metadata.append(report_dict)
             self._save_metadata()
             
@@ -639,7 +646,11 @@ class IncidentReportGenerator:
             
             reports_col = get_collection("incident_reports")
             if reports_col is not None:
-                reports_col.insert_one(report_dict.copy())
+                reports_col.update_one(
+                    {"report_id": report_dict["report_id"]},
+                    {"$setOnInsert": report_dict.copy()},
+                    upsert=True,
+                )
                 print(f"Report metadata stored in MongoDB: {report_dict['report_id']}")
         except Exception as e:
             print(f"Warning: Could not store report to database: {e}")

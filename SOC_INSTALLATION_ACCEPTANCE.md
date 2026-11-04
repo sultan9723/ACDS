@@ -1,0 +1,153 @@
+# ACDS Isolated Installation Acceptance
+
+Date: 2026-11-04
+
+## Scope and status
+
+Target checkpoint: `ed93c58f88e36968988138bb1508d614f2ffecc0`.
+Corrected candidate tested: `9a922ddfc1f9f9845f5d92e4a2c3db3431a39890` plus uncommitted report-association fixes in `backend/services/incident_report_generator.py`, `backend/services/phishing_investigation_service.py`, `backend/api/routes/threats.py`, `frontend/src/utils/api.js`, `frontend/src/components/Phishing/PhishingInvestigationPanel.jsx`, and focused tests. The working tree also contains pre-existing unrelated source, runtime, report, and documentation changes; they were not staged, reset, or discarded.
+
+The running application and Mongo service were not restarted or reconfigured. Docker and browser acceptance were not performed.
+
+## Committed inventory and configuration
+
+The checkpoint includes `requirements.txt`, `pyproject.toml`, `frontend/package.json`, `frontend/package-lock.json`, `.env.example`, `backend/.env.example`, backend migrations, `backend/scripts/phishing_backup.py`, the backup service, and the tracked phishing model under `backend/ml/models`. There is no committed Python lockfile. Runtime `.env` files, generated reports/data, node_modules, and other working-tree artifacts were not copied into the release.
+
+Configuration validation was exercised with the isolated process:
+
+```powershell
+$env:PYTHONPATH='backend'
+python -c "import config.settings"
+```
+
+Without `JWT_SECRET_KEY`, import failed with the expected minimum-length configuration `RuntimeError`. With a synthetic 32-character secret, configuration import succeeded. Bootstrap administrator login against isolated Mongo returned HTTP 200; credentials were held in process memory and were not printed.
+
+## Dependency set
+
+The supported install inputs are the committed `requirements.txt`/`pyproject.toml` constraints, the new `requirements-lock.txt`, and the committed frontend lockfile. The lock is a Windows x86_64/Python 3.12 host resolution; it does not establish Linux or Docker compatibility. The existing isolated venv was reused; no global packages were changed.
+
+Python version: 3.12.0 on Windows-11 x86_64 (`AMD64`). Node.js: v24.16.0. npm: 11.13.0. Resolved versions:
+
+```text
+fastapi==0.162.0
+uvicorn==0.54.0
+pydantic==2.14.2
+bcrypt==4.3.0
+pymongo==4.19.0
+motor==3.7.1
+httpx==0.28.1
+scikit-learn==1.9.1
+numpy==2.5.4
+pandas==3.1.0
+joblib==1.6.0
+pytest==9.2.0
+pytest-asyncio==1.4.1.post1
+```
+
+The complete exact set is committed in `requirements-lock.txt` (99 entries). It was reconciled against the isolated environment without freezing unrelated global packages.
+
+Exact checks:
+
+```powershell
+$py='C:\ACDS-checkpoint-ed93c58\.venv\Scripts\python.exe'
+& $py -m pip check
+& $py -c "import importlib.metadata as m; from pathlib import Path; lock={}; [lock.__setitem__(line.split('==',1)[0].lower(),line.split('==',1)[1]) for line in Path('requirements-lock.txt').read_text().splitlines() if line and not line.startswith('#') and '==' in line]; print('LOCK_ENTRIES='+str(len(lock))); print('LOCK_MISMATCHES='+repr([(k,v,m.version(k)) for k,v in lock.items() if m.version(k)!=v]))"
+```
+
+Result: `No broken requirements found.` Lock comparison against `importlib.metadata` reported `LOCK_ENTRIES=99` and `LOCK_MISMATCHES=[]`. The clean environment can differ because the project manifests are range constraints; the lock records the validated Windows resolution. The saved model was trained with scikit-learn 1.7.2 and loads under 1.9.1 with compatibility warnings. This is a compatibility observation, not a recommendation to blindly upgrade or downgrade.
+
+Dependency resolution is therefore verified against the recorded isolated set, not by changing the running application environment. The lock should be used with the supported Python 3.12 Windows host procedure; Linux/Docker installation remains unverified.
+
+Frontend install/build:
+
+```powershell
+cd frontend
+npm ci --ignore-scripts
+npm run build
+```
+
+Result: PASS. Vite 5.4.21, 2689 modules, 10.54s. npm reported 31 audit advisories (1 low, 18 moderate, 12 high); no dependency changes were made.
+
+## Checkpoint versus corrected candidate
+
+The exact checkpoint rehearsal was not a pass. A clean isolated startup/submission exposed Mongo `IndexOptionsConflict`: the runtime store created indexes with generated names while migration v012 owns `investigation_case_id` and `investigation_event_id`. A later disk-exhausted API run also produced an inconclusive result and must not be treated as checkpoint acceptance.
+
+The candidate fixes are:
+
+- `backend/services/phishing_investigation_service.py` uses the migration-owned index names when ensuring runtime indexes.
+- Investigation submissions retain `include_response=False`, keeping response execution behind the persisted analyst decision/approval path.
+
+Focused verification on the current source:
+
+```powershell
+$env:PYTHONPATH='backend'
+$env:PYTHONDONTWRITEBYTECODE='1'
+python -m pytest -q -p no:cacheprovider backend/tests/test_phishing_investigation_slice.py backend/tests/test_phishing_security_acceptance.py backend/tests/test_phishing_investigation_agent.py
+```
+
+Result: **41 passed, 5 warnings in 9.28s**.
+
+Direct model smoke test loaded the checkpoint phishing model and returned `status=success`, `model_used=true`, and a phishing assessment for synthetic content. This validates model loading/inference only.
+
+## Candidate runtime acceptance
+
+The corrected candidate was run with a uniquely named authenticated Mongo database, a separate report directory, synthetic bootstrap credentials, an unused loopback port, and the assistant disabled. Existing services were not restarted. The earlier candidate submission reached HTTP 201 with persisted evidence after the index-name fix, but that initial run then exhausted the test volume; its end-to-end API result is **inconclusive**, not a pass.
+
+After storage was restored, the candidate workflow was rerun with a fresh authenticated isolated Mongo database, separate report directory on `F:`, and loopback port `18081`. The backend process was started and stopped as a separate candidate process; the existing application was not restarted.
+
+The bounded synthetic workflow command was:
+
+```powershell
+$env:MONGO_URI='mongodb://<in-memory-authenticated-uri>'
+$env:DB_NAME='acds_install_accept_<guid>'
+$env:BOOTSTRAP_ADMIN_ENABLED='true'
+$env:BOOTSTRAP_ADMIN_EMAIL='install-admin-<guid>@example.com'
+$env:BOOTSTRAP_ADMIN_PASSWORD='<in-memory-synthetic-password>'
+$env:JWT_SECRET_KEY='<in-memory-32-character-secret>'
+$env:ACDS_INSTALL_REPORT_DIR='F:\acds-install-reports-<guid>'
+$env:ACDS_INSTALL_PORT='18082'
+python .tmp/install_candidate_workflow.py
+```
+
+Credentials and the URI were supplied in memory and were not printed. Results: startup 200; login 200; `/auth/me` 200; import 201; persisted case detail 200; assignment 200; analyst classification 200; response approval 200; simulated execution 200; persisted final status `response_completed` and response `simulated_completed`; pre-restart detail 200; fresh-process detail 200 with evidence present.
+
+The matching-PDF check on the earlier candidate was **BLOCKED** because the deferred path never requested reporting and the case had no `report_id`. This was a real workflow gap, not a generated or substituted report.
+
+The uncommitted report fix was then verified with a fresh authenticated isolated Mongo database, separate report directory, and loopback ports `18082` and final rerun `18083`. Final results: report generation 200; deterministic persisted report association present; matching case-scoped PDF download 200 with `%PDF-` header; unauthenticated download 401; deliberately wrong case/report association 404; fresh-process case reload 200 with evidence; fresh-process matching PDF download 200 with `%PDF-` header. Final response remained `response_completed` / `simulated_completed`.
+
+The report state is separate from response state. A focused failure-injection test persisted `report.status=failed`, preserved the response state, then retried successfully. Repeated generation returned the same deterministic report ID. Reports record the case version/update timestamp represented.
+
+PDF content acceptance: the isolated API verified the matching association, authenticated download, `%PDF-` header, case-scoped path protection, and fresh-process repeat download. A bounded local check used `importlib.util.find_spec`/`Get-Command` for `pypdf`, `pdfplumber`, `PyPDF2`, `fitz`, `pdftotext`, and `pdftoppm`; none was available in the validated environment. Content extraction and visual rendering are therefore **BLOCKED**. The required extracted-field checks (case ID, evidence, analyst decision, simulated-response wording, and snapshot version/time) remain unverified; no PDF content pass is claimed from the header check alone.
+
+The isolated authenticated Mongo backup/validation/restore suite was rerun against a fresh unique database:
+
+```powershell
+$env:ACDS_MONGO_ACCEPTANCE='1'
+$env:ACDS_MONGO_TEST_URI='<in-memory-authenticated-uri>'
+$env:ACDS_MONGO_TEST_DB='acds_install_accept_<guid>'
+python -m pytest -q -rs -p no:cacheprovider backend/tests/integration/test_phishing_backup_restore_mongo_acceptance.py
+```
+
+Result: **4 passed in 53.56s**. This covered BSON evidence, case/import/audit/assistant/report restoration, index recreation, PDF checksum association, CLI backup/validation/restore, unsafe/corrupt/missing input handling, and independent writer quiescence. It is a separate synthetic backup fixture, not proof that the candidate case’s missing report association is correct.
+
+## Gate summary
+
+| Gate | Result | Evidence |
+|---|---|---|
+| Configuration validation | PASS | Missing-secret failure and valid synthetic configuration import |
+| Isolated dependency health | PASS | `pip check`; versions recorded above |
+| Secure bootstrap/auth | PASS | Synthetic isolated admin login HTTP 200 |
+| Frontend production build | PASS | `npm ci`; `npm run build` |
+| Direct phishing model load/inference | PASS | `DetectionAgent` synthetic smoke test |
+| Deferred-response/index/report fixes | PASS on corrected uncommitted candidate | 37 focused phishing/report tests passed; final isolated workflow rerun passed |
+| Full candidate API workflow through simulated execution | PASS | Separate candidate process, authenticated isolated Mongo, synthetic import, assignment, classification, approval, and simulated execution |
+| Matching investigation PDF | PASS on corrected uncommitted candidate | Authenticated generation/download, fresh-process download, wrong-association 404, and `%PDF-` validation |
+| Fresh-process reload | PASS | Candidate process stopped and started again; case and evidence reloaded with HTTP 200 |
+| Backup/validation/isolated restore | PASS | 4 Mongo acceptance tests passed in 53.56s on a fresh isolated database |
+| Docker | BLOCKED/UNVERIFIED | Intentionally not run |
+| Browser | BLOCKED/UNVERIFIED | Intentionally not run |
+| Local investigation assistant | DEFERRED | Actual-model evaluation remains deferred |
+
+## Limitations
+
+This is an isolated-installation rehearsal, not a production-readiness or enterprise-readiness claim. It does not prove crash recovery, Mongo restart recovery, backup disaster recovery, browser behavior, Docker integration, or actual-model assistant judgment.

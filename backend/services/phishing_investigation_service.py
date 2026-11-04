@@ -547,6 +547,31 @@ class PhishingInvestigationStore:
                     raise PersistenceUnavailable("Local phishing assignment update failed") from exc
             return self.get(case_id)
 
+    def update_report(self, case_id: str, report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Persist report state without changing the case/response state."""
+        with self._lock:
+            updates = {"report": copy.deepcopy(report), "report_id": report.get("report_id"), "updated_at": utc_now()}
+            if self.is_durable:
+                collection = self._require_collection(COLLECTION)
+                self._assert_writes_allowed(collection)
+                try:
+                    result = collection.update_one({"case_id": case_id}, {"$set": updates})
+                except Exception as exc:
+                    raise PersistenceUnavailable("Durable phishing report association update failed") from exc
+                if result.matched_count != 1:
+                    return None
+            else:
+                data = self._read_local()
+                target = next((item for item in data.get("cases", []) if item.get("case_id") == case_id), None)
+                if target is None:
+                    return None
+                target.update(copy.deepcopy(updates))
+                try:
+                    self._write_local(data)
+                except Exception as exc:
+                    raise PersistenceUnavailable("Local phishing report association update failed") from exc
+            return self.get(case_id)
+
 
 _store: Optional[PhishingInvestigationStore] = None
 
@@ -630,6 +655,7 @@ class PhishingInvestigationService:
                 "analyst_notes": [],
                 "decision_history": [],
                 "response": {"status": "not_proposed", "execution": None, "history": []},
+                "report": {"status": "not_requested", "report_id": None, "case_version": None, "case_updated_at": None, "requested_at": None, "generated_at": None, "error": None},
                 "report_id": None,
                 "created_at": utc_now(),
                 "updated_at": utc_now(),
@@ -674,6 +700,90 @@ class PhishingInvestigationService:
                 self._audit(case, "detection_failed", actor, "failed", {"error_type": exc.__class__.__name__})
             case["updated_at"] = utc_now()
             return self.store.save_new(case)
+
+    def generate_report(self, case_id: str, actor: Dict[str, Any]) -> Dict[str, Any]:
+        """Generate or retry the case's shared PDF report idempotently."""
+        with self.store._lock:
+            case = self.store.get(case_id)
+            if not case:
+                raise KeyError(case_id)
+            existing = case.get("report") or {}
+            if existing.get("status") == "generated" and existing.get("report_id"):
+                try:
+                    try:
+                        from services.incident_report_generator import get_incident_report_generator
+                    except ImportError:
+                        from backend.services.incident_report_generator import get_incident_report_generator
+                    metadata = get_incident_report_generator().get_report_by_id(existing["report_id"])
+                    if metadata and Path(str(metadata.get("filepath", ""))).is_file():
+                        return case
+                except Exception:
+                    # A missing/unreadable artifact is retryable; do not
+                    # silently report a generated PDF that cannot download.
+                    pass
+            requested_at = existing.get("requested_at") or utc_now()
+            report_id = existing.get("report_id") or f"RPT-PHISHING-{case_id}"
+            case_version = case.get("updated_at") or utc_now()
+            generating = {
+                "status": "generating",
+                "report_id": report_id,
+                "case_version": case_version,
+                "case_updated_at": case_version,
+                "requested_at": requested_at,
+                "generated_at": None,
+                "error": None,
+            }
+            self.store.update_report(case_id, generating)
+            try:
+                try:
+                    from services.incident_report_generator import get_incident_report_generator
+                except ImportError:
+                    from backend.services.incident_report_generator import get_incident_report_generator
+                detection = case.get("detection") or {}
+                evidence = case.get("evidence") or {}
+                execution = (case.get("response") or {}).get("execution") or {}
+                response = {
+                    "status": (case.get("response") or {}).get("status", "not_proposed"),
+                    "execution_mode": "simulated",
+                    "actions_executed": execution.get("actions", []),
+                    "action_records": [execution] if execution else [],
+                }
+                pipeline = {
+                    "detection": detection,
+                    "explainability": {"explanation": evidence.get("explanation"), "evidence": evidence.get("items", []), "iocs": evidence.get("iocs", {}), "keyword_analysis": evidence.get("keywords", {})},
+                    "response": response,
+                }
+                report = get_incident_report_generator().generate_incident_report(
+                    {
+                        "threat_id": case_id,
+                        "type": "phishing",
+                        "severity": detection.get("severity", "UNKNOWN"),
+                        "confidence": detection.get("confidence", 0),
+                        "status": case.get("status"),
+                        "email_subject": (case.get("event") or {}).get("subject"),
+                        "email_sender": (case.get("event") or {}).get("sender"),
+                        "email_preview": (case.get("event") or {}).get("content", "")[:500],
+                        "detected_at": case.get("created_at"),
+                    },
+                    pipeline,
+                    report_id=report_id,
+                )
+                if report is None:
+                    raise RuntimeError("Shared PDF generator returned no report")
+                generated = {
+                    **generating,
+                    "status": "generated",
+                    "generated_at": getattr(report, "generated_at", utc_now()),
+                    "error": None,
+                }
+                updated = self.store.update_report(case_id, generated)
+                if updated is None:
+                    raise PersistenceUnavailable("Investigation disappeared during report association")
+                return updated
+            except Exception as exc:
+                failed = {**generating, "status": "failed", "error": f"{exc.__class__.__name__}: {exc}"}
+                self.store.update_report(case_id, failed)
+                raise
 
     def get(self, case_id: str) -> Optional[Dict[str, Any]]:
         return self.store.get(case_id)

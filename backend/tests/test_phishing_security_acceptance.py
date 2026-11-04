@@ -138,3 +138,53 @@ def test_report_download_requires_role_and_stays_inside_report_root(tmp_path, mo
         assert client.get("/api/v1/reports/incidents/report-security/download").status_code == 404
     finally:
         app.dependency_overrides.clear()
+
+
+def test_investigation_report_is_idempotent_associated_and_retryable(isolated_service, tmp_path, monkeypatch):
+    generator = IncidentReportGenerator(str(tmp_path / "reports"))
+    actor = _actor("admin")
+    created = isolated_service.submit(
+        {"event_id": "report-case", "content": "verify account", "subject": "Synthetic report", "sender": "sender@example.test"},
+        actor,
+    )
+    case_id = created["case_id"]
+    decided = isolated_service.decide(case_id, "true_positive", "Synthetic decision", actor)
+    approved = isolated_service.approve_response(case_id, True, actor, expected_proposal_version=decided["response"]["proposal_version"])
+    completed = isolated_service.execute_response(case_id, actor)
+    original_response = completed["response"].copy()
+    monkeypatch.setattr("services.incident_report_generator.get_incident_report_generator", lambda: generator)
+
+    def fail_once(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(generator, "generate_incident_report", fail_once)
+    with pytest.raises(RuntimeError, match="no report"):
+        isolated_service.generate_report(case_id, actor)
+    failed = isolated_service.get(case_id)
+    assert failed["report"]["status"] == "failed"
+    assert failed["response"] == original_response
+
+    monkeypatch.setattr(generator, "generate_incident_report", IncidentReportGenerator.generate_incident_report.__get__(generator))
+    generated = isolated_service.generate_report(case_id, actor)
+    report_id = generated["report_id"]
+    assert generated["report"]["status"] == "generated"
+    assert generated["report"]["case_version"]
+    assert generated["response"] == original_response
+    assert isolated_service.generate_report(case_id, actor)["report_id"] == report_id
+
+    app.dependency_overrides[threats.get_current_user] = lambda: actor
+    client = TestClient(app)
+    try:
+        assert client.get(f"/api/v1/threats/investigations/{case_id}/report/download").status_code == 200
+        app.dependency_overrides[threats.get_current_user] = lambda: _actor("user")
+        assert client.get(f"/api/v1/threats/investigations/{case_id}/report/download").status_code == 403
+        app.dependency_overrides[threats.get_current_user] = lambda: actor
+        other = isolated_service.submit({"event_id": "report-other", "content": "ordinary"}, actor)
+        stored = isolated_service.store._read_local()
+        target = next(item for item in stored["cases"] if item["case_id"] == other["case_id"])
+        target["report_id"] = report_id
+        target["report"] = generated["report"]
+        isolated_service.store._write_local(stored)
+        assert client.get(f"/api/v1/threats/investigations/{other['case_id']}/report/download").status_code == 404
+    finally:
+        app.dependency_overrides.clear()
