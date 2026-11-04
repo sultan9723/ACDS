@@ -307,3 +307,23 @@ legacy demo-run collections, are not in that scoped phishing backup and are
 not claimed recovered by this pilot. Browser, Docker, Mongo restart/crash
 recovery, visual/PDF-text acceptance, and detector effectiveness remain open.
 This is not a production-readiness or enterprise-readiness decision.
+
+## Repeatable pilot installation addendum — 2026-11-04
+
+The current branch now contains a parameterized pilot Compose topology:
+image-built frontend and FastAPI backend, authenticated Mongo on the
+internal network, persistent configurable data/report paths, backend/Mongo
+healthchecks, and the existing masked administrator bootstrap. Mongo host
+access is only in the explicit development override. Real enforcement flags
+default to false; no LLM runtime is required.
+
+Automated source/config checks passed: YAML parsing, Python settings compile,
+35 focused backend tests, 11 rendered frontend scripts, ESLint, and the Vite
+production build. C: remained above the 5 GiB safety threshold. Docker Engine
+acceptance is **BLOCKED**: one bounded `docker version` probe timed out after
+5 seconds and no Docker service was available, so no image, container, volume,
+or application service was touched. Linux dependency installation, model
+loading inside the image, four-module container workflow, isolated container
+restart, and Docker backup/restore remain unverified. Browser acceptance stays
+user-reported, not agent-observed; PDF visual/text extraction and actual-model
+evaluation remain unverified/deferred. Legacy backup exclusions remain open.

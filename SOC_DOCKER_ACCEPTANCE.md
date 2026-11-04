@@ -99,3 +99,77 @@ Start Docker Engine through the normal operator-controlled Windows path, then
 rerun this acceptance with a separate Compose project and explicit resource
 overrides. Do not infer Linux or Docker compatibility from the Windows lock,
 host API workflow, or prior Mongo tests.
+
+## Repeatable pilot topology prepared on 2026-11-04
+
+The Compose configuration now defines the supported installation as a
+production-built frontend, FastAPI backend, and authenticated MongoDB. The
+base file does not publish MongoDB; `docker-compose.override.yml` is an
+explicit development-only loopback exposure. Project name, host ports,
+bind-mounted data/reports paths, Mongo volume name, public API URL, and
+enforcement flags are environment-configurable. The backend image no longer
+mounts source code, and the frontend is built into an Nginx image with SPA
+fallback. Backend and Mongo healthchecks gate startup; migrations continue to
+run from the backend startup hook.
+
+Required settings are still validated by Compose/backend without printing
+values: `MONGO_INITDB_ROOT_USERNAME`, `MONGO_INITDB_ROOT_PASSWORD`, and
+`JWT_SECRET_KEY` (32 or more characters). Secure administrator initialization
+remains the existing one-time bootstrap path (`BOOTSTRAP_ADMIN_ENABLED` plus
+masked credentials, then disable it) or `backend/scripts/demo_admin.py` for
+the existing demo administrator. No LLM runtime is required and real
+enforcement defaults to disabled.
+
+Read-only configuration validation used synthetic environment values only:
+
+```powershell
+$env:MONGO_INITDB_ROOT_USERNAME='validation-user'
+$env:MONGO_INITDB_ROOT_PASSWORD='validation-password-not-used'
+$env:JWT_SECRET_KEY='validation-secret-32-characters-not-used'
+$env:ACDS_PROJECT_NAME='acds_validation_only'
+$env:ACDS_BACKEND_PORT='18080'
+$env:ACDS_FRONTEND_PORT='15173'
+$env:ACDS_MONGO_PORT='37017'
+$env:ACDS_MONGO_EXPRESS_PORT='18081'
+$env:ACDS_MONGO_VOLUME_NAME='acds_validation_only_volume'
+docker compose config --quiet
+```
+
+This command was not run because the bounded Docker client/server probe timed
+out and Docker Engine was not available. It is the first validation command
+after an operator starts Docker. Do not run it with application credentials
+or application volume names for a rehearsal.
+
+Supported operator procedure (Docker acceptance still pending):
+
+```powershell
+$env:COMPOSE_PROJECT_NAME='acds-pilot-<unique-name>'
+$env:ACDS_PROJECT_NAME=$env:COMPOSE_PROJECT_NAME
+$env:ACDS_BACKEND_PORT='18080'
+$env:ACDS_FRONTEND_PORT='15173'
+$env:ACDS_MONGO_PORT='37017'       # only for the explicit dev override
+$env:ACDS_MONGO_EXPRESS_PORT='18081'
+$env:ACDS_MONGO_VOLUME_NAME='acds-pilot-<unique-name>-mongo'
+$env:ACDS_DATA_DIR='F:/acds-pilot-<unique-name>/data'
+$env:ACDS_REPORTS_DIR='F:/acds-pilot-<unique-name>/reports'
+$env:ACDS_PUBLIC_API_URL='http://127.0.0.1:18080/api/v1'
+docker compose -p $env:COMPOSE_PROJECT_NAME config --quiet
+docker compose -p $env:COMPOSE_PROJECT_NAME up -d --build
+docker compose -p $env:COMPOSE_PROJECT_NAME ps
+docker compose -p $env:COMPOSE_PROJECT_NAME logs --tail=100 backend
+```
+
+The production topology omits the override file so Mongo remains internal.
+Use `-f docker-compose.yml -f docker-compose.override.yml` only when a local
+operator explicitly needs loopback Mongo access. Stop with `docker compose
+down` (never `down -v`); retain the named volume and report directory. Run
+the existing quiesced backup CLI before upgrades. Restore only to a new
+database and report directory using its refusal checks, then validate before
+pointing a new installation at it. Rollback means stopping the isolated
+project, preserving its data, restoring the prior application image/source
+and configuration, and starting it against the explicitly selected restored
+targets; no automatic rollback or destructive cleanup is provided.
+
+This remains a scoped pilot installation procedure, not full disaster
+recovery. Legacy `malware_scans`, `ransomware_scans`, `threats`, and demo-run
+collections remain outside the shared phishing backup scope.

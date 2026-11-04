@@ -82,6 +82,8 @@ Frontend verification used a clean temporary copy with `npm ci --ignore-scripts 
 
 ## Release acceptance gates
 
+Recovery evidence update: the existing isolated-Mongo import-recovery checks are recorded in SOC_IMPORT_RECOVERY_HANDOFF.md. The four interruption boundaries, concurrent retry behavior, stale-worker rejection, and fresh application-process reload completed with exit code 0. This does not verify Mongo restart, host failure, backup/restore, Docker, browser, or production readiness.
+
 | Gate | Pass condition | Current disposition |
 |---|---|---|
 | Login | Masked admin recovery, browser login, wrong password rejected, logout invalidates session | Local Windows/browser pending |
@@ -105,3 +107,17 @@ Frontend verification used a clean temporary copy with `npm ci --ignore-scripts 
 7. Enforce route authorization and complete deployment hardening before public hosting.
 
 The recruiter story can be: select scenario, inspect a real classification and evidence, explain the response mode, record an analyst verdict, download the report, and demonstrate persistence. Present LLM reporting, continuous connectors and automatic retraining as remaining work until their acceptance gates pass.
+
+## Pilot installation checklist update — 2026-11-04
+
+| Gate | Status | Evidence / limitation |
+|---|---|---|
+| Configurable isolated topology | PASS (source/config) | Compose variables, internal Mongo default, separate data/report paths, and healthchecks are present; Compose parser not run because Docker Engine is unavailable. |
+| Required secret validation | PASS (source) | Compose required-variable guards and backend JWT length validation inspected; no live startup verification in this run. |
+| Production frontend/backend images | UNVERIFIED | Frontend Dockerfile/Nginx image and image-based backend path added; no image build performed. |
+| Linux dependency install/model inference | BLOCKED | Windows host and stopped Docker Engine; lock metadata was previously checked only. |
+| Four-module API workflow/PDF/reload | PASS (prior isolated Mongo) | Recorded in the four-module matrix; not repeated in this installation preflight. |
+| Docker workflow and isolated restart | BLOCKED | Docker server probe timed out after 5 seconds. |
+| Browser walkthrough | USER-REPORTED COMPLETE / NOT AGENT-OBSERVED | No browser automation performed. |
+| Actual-model assistant evaluation | DEFERRED | No external/local inference invoked. |
+| Production readiness | NOT CLAIMED | Pilot installation procedure only; backup exclusions and restart/crash gaps remain. |

@@ -1,65 +1,74 @@
+name: ${ACDS_PROJECT_NAME:-acds}
+
 services:
   backend:
     build:
       context: .
       dockerfile: ./backend/Dockerfile
-    container_name: acds-backend
     volumes:
-      - ./backend:/app
-      # backend/models contains Python schemas; do not hide it with ML artifacts.
-      # The configured ML artifacts already live under backend/ml/models.
-      - ./data:/app/data
-      - ./data/demo-reports:/reports
+      - ${ACDS_DATA_DIR:-./data}:/app/data
+      - ${ACDS_REPORTS_DIR:-./data/demo-reports}:/reports
     ports:
-      - "8000:8000"
+      - "${ACDS_BACKEND_PORT:-8000}:8000"
     environment:
       - MONGO_URI=mongodb://${MONGO_INITDB_ROOT_USERNAME:?Mongo username must be set}:${MONGO_INITDB_ROOT_PASSWORD:?Mongo password must be set}@mongo:27017/acds?authSource=admin
       - DB_NAME=acds
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:?JWT_SECRET_KEY must be set}
-      - LOG_LEVEL=INFO
+      - INCIDENT_REPORTS_DIR=/reports
+      - AUTO_QUARANTINE_ENABLED=${AUTO_QUARANTINE_ENABLED:-false}
+      - AUTO_BLOCK_SENDER_ENABLED=${AUTO_BLOCK_SENDER_ENABLED:-false}
+      - AUTO_NOTIFY_ADMIN_ENABLED=${AUTO_NOTIFY_ADMIN_ENABLED:-false}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
     depends_on:
-      - mongo
+      mongo:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - acds-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${ACDS_PUBLIC_API_URL:-http://127.0.0.1:8000/api/v1}
+    ports:
+      - "${ACDS_FRONTEND_PORT:-5173}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
     restart: unless-stopped
     networks:
       - acds-network
 
-  #frontend:
-   # build:
-      #context: ./frontend
-      #dockerfile: Dockerfile
-    #container_name: acds-frontend
-    #volumes:
-    #  - ./frontend:/app
-    #  - /app/node_modules
-    #ports:
-    #  - "5173:5173"
-    #environment:
-    #  - VITE_API_URL=http://localhost:8000/api/v1
-    #depends_on:
-    ##  - backend
-    #restart: unless-stopped
-    #networks:
-    #  - acds-network
-
   mongo:
     image: mongo:7.0
-    container_name: acds-mongo
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?Mongo username must be set}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?Mongo password must be set}
       MONGO_INITDB_DATABASE: acds
-    ports:
-      - "27017:27017"
     volumes:
       - mongodata:/data/db
       - ./data/mongo-init:/docker-entrypoint-initdb.d
     restart: unless-stopped
     networks:
       - acds-network
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
 
   mongo-express:
     image: mongo-express:latest
-    container_name: acds-mongo-express
+    profiles: ["admin"]
     environment:
       ME_CONFIG_MONGODB_ADMINUSERNAME: ${MONGO_INITDB_ROOT_USERNAME:?Mongo username must be set}
       ME_CONFIG_MONGODB_ADMINPASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?Mongo password must be set}
@@ -67,16 +76,18 @@ services:
       ME_CONFIG_BASICAUTH_USERNAME: ${MONGO_EXPRESS_USERNAME:?Mongo Express username must be set}
       ME_CONFIG_BASICAUTH_PASSWORD: ${MONGO_EXPRESS_PASSWORD:?Mongo Express password must be set}
     ports:
-      - "8081:8081"
+      - "${ACDS_MONGO_EXPRESS_PORT:-8081}:8081"
     depends_on:
-      - mongo
+      mongo:
+        condition: service_healthy
     restart: unless-stopped
     networks:
       - acds-network
 
 volumes:
   mongodata:
+    name: ${ACDS_MONGO_VOLUME_NAME:-acds_mongodata}
 
 networks:
   acds-network:
-    driver: bridge 
+    driver: bridge

@@ -1,0 +1,11 @@
+.git
+.venv
+.hf_cache
+.tmp
+.env
+frontend/node_modules
+frontend/dist
+data/*
+reports/*
+**/__pycache__
+**/*.pyc

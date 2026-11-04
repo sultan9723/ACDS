@@ -1,3 +1,4 @@
-volumes:
-  mongodata:
-    name: acds_demo_mongodata
+services:
+  mongo:
+    ports:
+      - "${ACDS_MONGO_BIND:-127.0.0.1}:${ACDS_MONGO_PORT:-27017}:27017"

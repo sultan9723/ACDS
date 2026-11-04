@@ -1,8 +1,9 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const path = require("node:path");
 
-const page = fs.readFileSync("src/pages/CredentialStuffingModule.jsx", "utf8");
-const api = fs.readFileSync("src/utils/api.js", "utf8");
+const page = fs.readFileSync(path.join(__dirname, "../src/pages/CredentialStuffingModule.jsx"), "utf8");
+const api = fs.readFileSync(path.join(__dirname, "../src/utils/api.js"), "utf8");
 
 assert.match(page, /Demo scenario/);
 assert.match(page, /Changing this selector affects the next run only/);

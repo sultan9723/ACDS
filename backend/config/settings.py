@@ -144,9 +144,10 @@ THREAT_TYPES = [
 # =============================================================================
 # AUTOMATED RESPONSE SETTINGS
 # =============================================================================
-AUTO_QUARANTINE_ENABLED: bool = True
-AUTO_BLOCK_SENDER_ENABLED: bool = True
-AUTO_NOTIFY_ADMIN_ENABLED: bool = True
+# Real enforcement is opt-in and remains disabled for the pilot Compose path.
+AUTO_QUARANTINE_ENABLED: bool = _get_bool("AUTO_QUARANTINE_ENABLED", False)
+AUTO_BLOCK_SENDER_ENABLED: bool = _get_bool("AUTO_BLOCK_SENDER_ENABLED", False)
+AUTO_NOTIFY_ADMIN_ENABLED: bool = _get_bool("AUTO_NOTIFY_ADMIN_ENABLED", False)
 
 QUARANTINE_FOLDER: str = os.getenv("QUARANTINE_FOLDER", "data/quarantine")
 BLOCKED_SENDERS_FILE: str = os.getenv("BLOCKED_SENDERS_FILE", "data/blocked_senders.json")

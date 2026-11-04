@@ -1,10 +1,11 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const path = require("node:path");
 
-const page = fs.readFileSync("src/components/Ransomware/RansomwareList.jsx", "utf8");
-const details = fs.readFileSync("src/components/Ransomware/ResponseActionsPanel.jsx", "utf8");
-const modulePage = fs.readFileSync("src/pages/RansomwareModule.jsx", "utf8");
-const api = fs.readFileSync("src/utils/api.js", "utf8");
+const page = fs.readFileSync(path.join(__dirname, "../src/components/Ransomware/RansomwareList.jsx"), "utf8");
+const details = fs.readFileSync(path.join(__dirname, "../src/components/Ransomware/ResponseActionsPanel.jsx"), "utf8");
+const modulePage = fs.readFileSync(path.join(__dirname, "../src/pages/RansomwareModule.jsx"), "utf8");
+const api = fs.readFileSync(path.join(__dirname, "../src/utils/api.js"), "utf8");
 
 assert.match(page, /getRansomwareDemoScenarios/);
 assert.match(page, /importRansomwareTelemetry/);

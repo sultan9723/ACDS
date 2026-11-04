@@ -151,3 +151,36 @@ Result: **4 passed in 53.56s**. This covered BSON evidence, case/import/audit/as
 ## Limitations
 
 This is an isolated-installation rehearsal, not a production-readiness or enterprise-readiness claim. It does not prove crash recovery, Mongo restart recovery, backup disaster recovery, browser behavior, Docker integration, or actual-model assistant judgment.
+
+## Repeatable installation candidate configuration — 2026-11-04
+
+The supported topology prepared on the current branch is a production-built
+Nginx frontend, FastAPI backend, and authenticated MongoDB on an internal
+Compose network. Mongo host publication is absent from the base file and is
+available only through the explicit loopback development override. The
+configuration accepts `ACDS_PROJECT_NAME`, `ACDS_BACKEND_PORT`,
+`ACDS_FRONTEND_PORT`, `ACDS_MONGO_PORT`, `ACDS_DATA_DIR`,
+`ACDS_REPORTS_DIR`, `ACDS_MONGO_VOLUME_NAME`, and `ACDS_PUBLIC_API_URL`.
+Required Mongo root credentials and `JWT_SECRET_KEY` are required by Compose;
+the backend enforces a 32-character minimum for the JWT secret. Values are
+not printed or written to manifests. The existing masked administrator
+bootstrap remains the supported initialization path.
+
+The backend uses the committed Python 3.12 Linux lock candidate and the
+saved phishing model is copied into the image; Linux installation, model
+load, and inference remain **BLOCKED** because Docker Engine was unavailable.
+The frontend image uses Node 20 Alpine for the Vite build and Nginx for
+static serving. These image definitions were source-inspected only.
+
+Current read-only preflight evidence:
+
+- `Get-PSDrive C`: 8,471,019,520 bytes free (~7.89 GiB), above the 5 GiB
+  stop threshold.
+- A single bounded `docker version --format '{{.Server.Version}}'` probe
+  timed out after 5 seconds; no Docker service record was returned.
+- No image build, Compose startup, volume creation, application restart, or
+  Mongo restart was performed.
+
+The exact Docker validation, four-module workflow, isolated backend restart,
+backup/restore, and matching-PDF checks remain runtime gates. Browser
+acceptance remains blocked and actual-model evaluation remains deferred.
