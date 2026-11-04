@@ -176,6 +176,14 @@ class PhishingInvestigationStore:
         with self._lock:
             return next((copy.deepcopy(item) for item in self._read_local().get("cases", []) if item.get("event", {}).get("event_id") == event_id), None)
 
+    def find_by_episode(self, episode_id: str) -> Optional[Dict[str, Any]]:
+        if self.is_durable:
+            collection = self._require_collection(COLLECTION)
+            found = collection.find_one({"case_type": "credential_stuffing", "episode_id": episode_id})
+            return json_safe(found) if found else None
+        with self._lock:
+            return next((copy.deepcopy(item) for item in self._read_local().get("cases", []) if item.get("case_type") == "credential_stuffing" and item.get("episode_id") == episode_id), None)
+
     def find_import(self, import_id: str) -> Optional[Dict[str, Any]]:
         if self.is_durable:
             collection = self._require_collection(IMPORT_COLLECTION)
@@ -336,6 +344,7 @@ class PhishingInvestigationStore:
             "assignment_version": int(case.get("assignment_version", 0)),
             "created_at": case.get("created_at"),
             "updated_at": case.get("updated_at"),
+            "case_type": case.get("case_type", "phishing"),
         })
 
     @staticmethod
@@ -450,6 +459,10 @@ class PhishingInvestigationStore:
 
     def save_new(self, case: Dict[str, Any]) -> Dict[str, Any]:
         with self._lock:
+            if case.get("case_type") == "credential_stuffing" and case.get("episode_id"):
+                existing_episode = self.find_by_episode(case["episode_id"])
+                if existing_episode:
+                    return existing_episode
             existing = self.find_by_event(case["event"]["event_id"])
             if existing:
                 if not self._same_event(existing, case["event"]):
@@ -464,8 +477,13 @@ class PhishingInvestigationStore:
                     # IndexOptionsConflict on a fresh installed database.
                     collection.create_index("case_id", unique=True, name="investigation_case_id")
                     collection.create_index("event.event_id", unique=True, name="investigation_event_id")
+                    collection.create_index("episode_id", unique=True, name="investigation_credential_episode_id", partialFilterExpression={"case_type": "credential_stuffing"})
                     collection.insert_one(copy.deepcopy(case))
                 except DuplicateKeyError:
+                    if case.get("case_type") == "credential_stuffing" and case.get("episode_id"):
+                        existing_episode = self.find_by_episode(case["episode_id"])
+                        if existing_episode:
+                            return existing_episode
                     existing = self.find_by_event(case["event"]["event_id"])
                     if existing and self._same_event(existing, case["event"]):
                         return existing
@@ -636,6 +654,7 @@ class PhishingInvestigationService:
             "content": payload["content"],
             "source_namespace": payload.get("source_namespace"),
             "source_record_id": payload.get("source_record_id"),
+            "source_event_id": payload.get("source_event_id") or payload.get("event_id"),
         }
         with self.store._lock:
             existing = self.store.find_by_event(event["event_id"])
@@ -701,6 +720,89 @@ class PhishingInvestigationService:
             case["updated_at"] = utc_now()
             return self.store.save_new(case)
 
+    @staticmethod
+    def _credential_episode_id(source_namespace: str, source_ip: str, event_time: Any) -> str:
+        parsed = PhishingInvestigationStore._as_datetime(event_time) or datetime.now(timezone.utc)
+        bucket = int(parsed.timestamp()) // (5 * 60)
+        material = f"credential-stuffing|{source_namespace}|{source_ip}|{bucket}"
+        return f"cred_episode_{hashlib.sha256(material.encode('utf-8')).hexdigest()[:24]}"
+
+    def submit_credential(self, payload: Dict[str, Any], actor: Dict[str, Any], additional_events: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        """Persist one credential detection episode using the shared case foundation."""
+        forbidden = {"password", "password_hash", "token", "access_token", "refresh_token", "secret"}
+        if forbidden.intersection(payload):
+            raise ValueError("Login events must not contain passwords, tokens, or authentication secrets")
+        event_time = payload.get("event_time")
+        source_namespace = str(payload.get("source_namespace") or payload.get("source") or "credential_api")
+        source_ip = str(payload.get("source_ip") or "unknown").strip()
+        event = {
+            "schema_version": payload.get("schema_version", "1.0"),
+            "event_kind": "credential_login",
+            "event_id": payload.get("event_id"),
+            "event_time": event_time,
+            "ingested_at": utc_now(),
+            "source": payload.get("source") or "credential_api",
+            "source_namespace": source_namespace,
+            "source_record_id": payload.get("source_record_id"),
+            "source_event_id": payload.get("source_event_id") or payload.get("event_id"),
+            "provenance": payload.get("provenance") or {},
+            "account": str(payload.get("account") or "").strip().lower(),
+            "source_ip": source_ip,
+            "login_outcome": str(payload.get("login_outcome") or "failure").lower(),
+        }
+        if not event["account"] or not event["source_ip"] or not event["event_id"] or not event["event_time"]:
+            raise ValueError("event_id, event_time, account, and source_ip are required")
+        episode_id = payload.get("episode_id") or self._credential_episode_id(source_namespace, source_ip, event_time)
+        try:
+            from services.credential_stuffing_service import get_credential_stuffing_service
+        except ImportError:
+            from backend.services.credential_stuffing_service import get_credential_stuffing_service
+        detection_result = get_credential_stuffing_service().process_login_event(event, additional_events=additional_events)
+        if detection_result.get("risk_score", 0) < 0.40:
+            return {"event_id": event["event_id"], "case": None, "case_id": None, "detection": detection_result, "episode_id": episode_id}
+        existing = self.store.find_by_episode(episode_id)
+        if existing:
+            return {"event_id": event["event_id"], "case": existing, "case_id": existing.get("case_id"), "duplicate_episode": True, "detection": detection_result, "episode_id": episode_id}
+        case = {
+            "schema_version": SCHEMA_VERSION,
+            "case_type": "credential_stuffing",
+            "case_id": f"case_{uuid.uuid4().hex}",
+            "episode_id": episode_id,
+            "correlation_id": f"corr_{uuid.uuid4().hex}",
+            "event": event,
+            "owner": actor_record(actor),
+            "assignment_version": 0,
+            "status": "detected",
+            "analyst_notes": [],
+            "decision_history": [],
+            "response": {"status": "not_proposed", "execution": None, "history": []},
+            "report": {"status": "not_requested", "report_id": None, "case_version": None, "case_updated_at": None, "requested_at": None, "generated_at": None, "error": None},
+            "report_id": None,
+            "created_at": utc_now(),
+            "updated_at": utc_now(),
+            "audit_events": [],
+        }
+        detection = detection_result.get("detection", detection_result)
+        case["detection"] = {
+            "is_credential_stuffing": True,
+            "confidence": detection.get("confidence"),
+            "risk_score": detection.get("risk_score"),
+            "severity": detection.get("severity"),
+            "mode": detection.get("detection_source", "rule_based"),
+            "detector_version": "credential-rules-1.0",
+            "status": "completed",
+        }
+        case["evidence"] = {
+            "items": detection.get("evidence", []),
+            "observed_facts": detection.get("features", {}),
+            "window_minutes": 5,
+            "event_time": event_time,
+            "limitations": ["Failed-login patterns indicate suspicious activity; they do not confirm account compromise."],
+        }
+        self._audit(case, "credential_detection_completed", actor, "credential_stuffing", {"mode": case["detection"]["mode"], "detector_version": "credential-rules-1.0"})
+        stored = self.store.save_new(case)
+        return {"event_id": event["event_id"], "case": stored, "case_id": stored.get("case_id"), "detection": detection_result, "episode_id": episode_id}
+
     def generate_report(self, case_id: str, actor: Dict[str, Any]) -> Dict[str, Any]:
         """Generate or retry the case's shared PDF report idempotently."""
         with self.store._lock:
@@ -753,18 +855,24 @@ class PhishingInvestigationService:
                     "explainability": {"explanation": evidence.get("explanation"), "evidence": evidence.get("items", []), "iocs": evidence.get("iocs", {}), "keyword_analysis": evidence.get("keywords", {})},
                     "response": response,
                 }
+                is_credential = case.get("case_type") == "credential_stuffing"
+                event = case.get("event") or {}
+                threat_data = {
+                    "threat_id": case_id,
+                    "type": "credential_stuffing" if is_credential else "phishing",
+                    "severity": detection.get("severity", "UNKNOWN"),
+                    "confidence": detection.get("confidence", 0),
+                    "status": case.get("status"),
+                    "email_subject": event.get("subject"),
+                    "email_sender": event.get("sender"),
+                    "email_preview": event.get("content", "")[:500],
+                    "account": event.get("account"),
+                    "source_ip": event.get("source_ip"),
+                    "login_outcome": event.get("login_outcome"),
+                    "detected_at": case.get("created_at"),
+                }
                 report = get_incident_report_generator().generate_incident_report(
-                    {
-                        "threat_id": case_id,
-                        "type": "phishing",
-                        "severity": detection.get("severity", "UNKNOWN"),
-                        "confidence": detection.get("confidence", 0),
-                        "status": case.get("status"),
-                        "email_subject": (case.get("event") or {}).get("subject"),
-                        "email_sender": (case.get("event") or {}).get("sender"),
-                        "email_preview": (case.get("event") or {}).get("content", "")[:500],
-                        "detected_at": case.get("created_at"),
-                    },
+                    threat_data,
                     pipeline,
                     report_id=report_id,
                 )
@@ -831,6 +939,7 @@ class PhishingInvestigationService:
                 "source": current.get("source"),
                 "source_namespace": namespace,
                 "source_record_id": source_record_id,
+                "source_event_id": claimed.get("source_event_id"),
                 "provenance": {**(current.get("provenance") or {}), "import_id": import_id, "source_namespace": namespace},
                 "email_id": source_record_id,
                 "sender": input_record.get("sender"),
@@ -838,20 +947,107 @@ class PhishingInvestigationService:
                 "subject": input_record.get("subject"),
                 "content": input_record.get("content"),
             }
+            if current.get("event_kind") == "credential_login":
+                event_payload.update({
+                    "event_kind": "credential_login",
+                    "account": input_record.get("account"),
+                    "source_ip": input_record.get("source_ip"),
+                    "login_outcome": input_record.get("login_outcome"),
+                })
             try:
-                prior = self.store.find_by_event(event_id)
-                case = self.submit(event_payload, actor)
-                outcome = "failed" if case.get("status") == "detection_failed" else ("duplicate" if prior else "completed")
-                result = {"state": outcome, "outcome": outcome, "case_id": case.get("case_id"), "status": case.get("status")}
+                if current.get("event_kind") == "credential_login":
+                    all_events = []
+                    for candidate in current.get("records", []):
+                        item = candidate.get("input") or {}
+                        all_events.append({
+                            "event_id": candidate.get("event_id"), "event_time": item.get("event_time"),
+                            "source": current.get("source"), "source_namespace": candidate.get("source_namespace"),
+                            "source_record_id": candidate.get("source_record_id"), "provenance": current.get("provenance") or {},
+                            "account": item.get("account"), "source_ip": item.get("source_ip"), "login_outcome": item.get("login_outcome"),
+                        })
+                    prior = self.store.find_by_episode(self._credential_episode_id(namespace, str(input_record.get("source_ip") or ""), input_record.get("event_time")))
+                    outcome_data = self.submit_credential(event_payload, actor, additional_events=all_events)
+                    case = outcome_data.get("case")
+                    outcome = "duplicate" if prior or outcome_data.get("duplicate_episode") else ("completed" if case else "completed")
+                    result = {"state": outcome, "outcome": outcome, "case_id": outcome_data.get("case_id"), "status": (case or {}).get("status"), "detection_mode": ((case or {}).get("detection") or {}).get("mode")}
+                else:
+                    prior = self.store.find_by_event(event_id)
+                    case = self.submit(event_payload, actor)
+                    outcome = "failed" if case.get("status") == "detection_failed" else ("duplicate" if prior else "completed")
+                    result = {"state": outcome, "outcome": outcome, "case_id": case.get("case_id"), "status": case.get("status")}
             except EventConflict as exc:
                 result = {"state": "conflict", "outcome": "conflict", "error": str(exc)}
+            except ValueError as exc:
+                # The legacy credential detector reports a duplicate event with
+                # changed content as ValueError. Promote that specific durable
+                # identity conflict to the import contract's conflict state;
+                # unrelated detector errors remain failed below.
+                if (
+                    "event_id is already associated with a different payload" in str(exc)
+                    or "event_id is already associated with different login content" in str(exc)
+                ):
+                    result = {"state": "conflict", "outcome": "conflict", "error": str(exc)}
+                else:
+                    result = {"state": "failed", "outcome": "failed", "error_type": exc.__class__.__name__}
             except Exception as exc:
                 result = {"state": "failed", "outcome": "failed", "error_type": exc.__class__.__name__}
             self.store.update_import_record(import_id, source_record_id, lease_id, result)
         current = self.store.find_import(import_id)
         if not current:
             raise KeyError(import_id)
-        summary = self._import_summary(current.get("records", []))
+        # A concurrent overlapping credential batch can finish after this
+        # worker evaluated an event. Reconcile records that completed without
+        # a case against the now-durable event window. This creates at most
+        # one episode through the unique episode index and does not rerun
+        # records that already have a durable case association.
+        reconciled_records = copy.deepcopy(current.get("records", []))
+        records_changed = False
+        if current.get("event_kind") == "credential_login":
+            additional_events = [
+                {
+                    "event_id": item.get("event_id"),
+                    "event_time": (item.get("input") or {}).get("event_time"),
+                    "source": current.get("source"),
+                    "source_namespace": item.get("source_namespace"),
+                    "source_record_id": item.get("source_record_id"),
+                    "account": (item.get("input") or {}).get("account"),
+                    "source_ip": (item.get("input") or {}).get("source_ip"),
+                    "login_outcome": (item.get("input") or {}).get("login_outcome"),
+                }
+                for item in reconciled_records
+            ]
+            for item in reconciled_records:
+                if item.get("state") != "completed" or item.get("case_id"):
+                    continue
+                input_record = item.get("input") or {}
+                try:
+                    reconciled = self.submit_credential(
+                        {
+                            "event_id": item.get("event_id"),
+                            "event_time": input_record.get("event_time"),
+                            "source": current.get("source"),
+                            "source_namespace": item.get("source_namespace"),
+                            "source_record_id": item.get("source_record_id"),
+                            "source_event_id": item.get("source_event_id"),
+                            "provenance": {**(current.get("provenance") or {}), "import_id": import_id},
+                            "account": input_record.get("account"),
+                            "source_ip": input_record.get("source_ip"),
+                            "login_outcome": input_record.get("login_outcome"),
+                        },
+                        actor,
+                        additional_events=additional_events,
+                    )
+                    if reconciled.get("case_id"):
+                        item["case_id"] = reconciled["case_id"]
+                        item["status"] = (reconciled.get("case") or {}).get("status")
+                        item["outcome"] = "duplicate" if reconciled.get("duplicate_episode") else "completed"
+                        records_changed = True
+                except Exception:
+                    # The original durable record result remains authoritative;
+                    # reconciliation is best-effort and never turns a visible
+                    # completed/failed result into an invented success.
+                    continue
+        summary = self._import_summary(reconciled_records if records_changed else current.get("records", []))
         terminal = all(item.get("state") in {"completed", "duplicate", "conflict", "failed"} for item in current.get("records", []))
         status = "completed" if terminal and summary["failed"] == 0 and summary["conflict"] == 0 else ("partial" if terminal else "processing")
         audit_events = current.get("audit_events", [])
@@ -859,10 +1055,13 @@ class PhishingInvestigationService:
             audit_events = audit_events + [{"audit_id": f"audit_{uuid.uuid4().hex}", "event_type": "import_resumed", "import_id": import_id, "actor": actor_record(actor), "timestamp": utc_now(), "outcome": "accepted", "details": {"policy": "stale leases and failed records are retryable"}}]
         if terminal and not any(item.get("event_type") == "import_completed" for item in audit_events):
             audit_events = audit_events + [{"audit_id": f"audit_{uuid.uuid4().hex}", "event_type": "import_completed", "import_id": import_id, "actor": actor_record(actor), "timestamp": utc_now(), "outcome": status, "details": {"summary": summary}}]
-        updated = self.store.update_import(import_id, {"summary": summary, "status": status, "updated_at": utc_now(), "audit_events": audit_events})
+        updates = {"summary": summary, "status": status, "updated_at": utc_now(), "audit_events": audit_events}
+        if records_changed:
+            updates["records"] = reconciled_records
+        updated = self.store.update_import(import_id, updates)
         return self._public_import(updated)
 
-    def import_batch(self, payload: Dict[str, Any], actor: Dict[str, Any]):
+    def import_batch(self, payload: Dict[str, Any], actor: Dict[str, Any], event_kind: str = "email"):
         records = payload.get("records") or []
         if len(records) > MAX_IMPORT_RECORDS:
             raise ValueError(f"records must contain at most {MAX_IMPORT_RECORDS} items")
@@ -870,7 +1069,7 @@ class PhishingInvestigationService:
         source = payload.get("source")
         if not import_id or not source or not records:
             raise ValueError("import_id, source, and at least one record are required")
-        canonical = {"schema_version": payload.get("schema_version"), "import_id": import_id, "source": source, "provenance": payload.get("provenance") or {}, "records": records}
+        canonical = {"schema_version": payload.get("schema_version"), "import_id": import_id, "source": source, "event_kind": event_kind, "provenance": payload.get("provenance") or {}, "records": records}
         request_hash = hashlib.sha256(json.dumps(canonical, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
         existing_import = self.store.find_import(import_id)
         if existing_import:
@@ -881,10 +1080,11 @@ class PhishingInvestigationService:
         internal_records = []
         for record in records:
             source_record_id = record["source_record_id"]
-            event_id = f"evt_{hashlib.sha256(f'{namespace}|{source_record_id}'.encode('utf-8')).hexdigest()[:24]}"
-            internal_records.append({"source_record_id": source_record_id, "source_namespace": namespace, "event_id": event_id, "input": copy.deepcopy(record), "state": "pending", "lease_id": None, "lease_at": None})
+            source_event_id = record.get("event_id") or source_record_id
+            event_id = f"evt_{hashlib.sha256(f'{namespace}|{source_event_id}'.encode('utf-8')).hexdigest()[:24]}"
+            internal_records.append({"source_record_id": source_record_id, "source_event_id": source_event_id, "source_namespace": namespace, "event_id": event_id, "input": copy.deepcopy(record), "state": "pending", "lease_id": None, "lease_at": None})
         submitted_at = utc_now()
-        import_document = {"schema_version": payload.get("schema_version") or SCHEMA_VERSION, "import_id": import_id, "source": source, "provenance": payload.get("provenance") or {}, "request_hash": request_hash, "status": "processing", "submitted_by": actor_record(actor), "submitted_at": submitted_at, "updated_at": submitted_at, "records": internal_records, "summary": {"total": len(records), "completed": 0, "duplicate": 0, "conflict": 0, "failed": 0}, "audit_events": [{"audit_id": f"audit_{uuid.uuid4().hex}", "event_type": "import_submitted", "import_id": import_id, "actor": actor_record(actor), "timestamp": submitted_at, "outcome": "accepted", "details": {"source": source, "record_count": len(records)}}]}
+        import_document = {"schema_version": payload.get("schema_version") or SCHEMA_VERSION, "import_id": import_id, "source": source, "event_kind": event_kind, "provenance": payload.get("provenance") or {}, "request_hash": request_hash, "status": "processing", "submitted_by": actor_record(actor), "submitted_at": submitted_at, "updated_at": submitted_at, "records": internal_records, "summary": {"total": len(records), "completed": 0, "duplicate": 0, "conflict": 0, "failed": 0}, "audit_events": [{"audit_id": f"audit_{uuid.uuid4().hex}", "event_type": "import_submitted", "import_id": import_id, "actor": actor_record(actor), "timestamp": submitted_at, "outcome": "accepted", "details": {"source": source, "record_count": len(records), "event_kind": event_kind}}]}
         reserved = self.store.save_import(import_document)
         if reserved.get("submitted_at") != submitted_at:
             if reserved.get("request_hash") != request_hash:
@@ -937,8 +1137,9 @@ class PhishingInvestigationService:
             expected_status = case.get("status")
             if expected_status not in {"detected", "under_review"}:
                 raise ValueError(f"Analyst decision is not allowed while case is {case.get('status')}")
-            if decision == "true_positive" and not case.get("detection", {}).get("is_phishing"):
-                raise ValueError("A true-positive response requires a completed phishing detection")
+            positive_detection = case.get("detection", {}).get("is_credential_stuffing") if case.get("case_type") == "credential_stuffing" else case.get("detection", {}).get("is_phishing")
+            if decision == "true_positive" and not positive_detection:
+                raise ValueError("A true-positive response requires a completed positive detection")
             if case.get("status") == "detected":
                 self._transition(case, "under_review")
             decision_entry = {"decision_id": f"decision_{uuid.uuid4().hex}", "decision": decision, "notes": notes, "actor": actor_record(actor), "timestamp": utc_now()}
@@ -947,7 +1148,7 @@ class PhishingInvestigationService:
                 case.setdefault("analyst_notes", []).append({"text": notes, "actor": actor_record(actor), "timestamp": decision_entry["timestamp"]})
             if decision == "true_positive":
                 self._transition(case, "response_pending")
-                proposed_actions = ["simulated_email_quarantine", "simulated_sender_notification"]
+                proposed_actions = ["simulated_ip_block_recommendation", "simulated_account_notification"] if case.get("case_type") == "credential_stuffing" else ["simulated_email_quarantine", "simulated_sender_notification"]
                 case["response"] = {"status": "proposed", "proposal_version": 1, "proposal_hash": _proposal_hash(proposed_actions), "proposed_actions": proposed_actions, "execution": None, "history": []}
             elif decision == "false_positive":
                 self._transition(case, "closed")

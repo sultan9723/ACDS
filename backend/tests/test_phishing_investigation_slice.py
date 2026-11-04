@@ -130,9 +130,14 @@ def test_unauthorized_response_approval_and_invalid_transition(isolated_service)
     try:
         created = client.post("/api/v1/threats/investigations", json={"event_id": "event-user", "content": "verify account"}).json()["case"]
         decision = client.post(f"/api/v1/threats/investigations/{created['case_id']}/decision", json={"decision": "true_positive"})
+        assert decision.status_code == 403
+        app.dependency_overrides[threats.get_current_user] = lambda: actor("analyst")
+        decision = client.post(f"/api/v1/threats/investigations/{created['case_id']}/decision", json={"decision": "true_positive"})
         assert decision.status_code == 200
+        app.dependency_overrides[threats.get_current_user] = lambda: actor("user")
         approval = client.post(f"/api/v1/threats/investigations/{created['case_id']}/response/approval", json={"approved": True})
         assert approval.status_code == 403
+        app.dependency_overrides[threats.get_current_user] = lambda: actor("analyst")
         invalid = client.post(f"/api/v1/threats/investigations/{created['case_id']}/decision", json={"decision": "false_positive"})
         assert invalid.status_code == 409
         assert client.get("/api/v1/threats/investigations/missing-case").status_code == 404

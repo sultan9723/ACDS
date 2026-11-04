@@ -896,6 +896,8 @@ async def decide_phishing_investigation(
     current_user: dict = Depends(get_current_user),
 ):
     """Persist analyst classification separately from response approval."""
+    if str(current_user.get("role", "user")) not in {"admin", "analyst"}:
+        raise HTTPException(status_code=403, detail="Analyst or admin role required for analyst decisions")
     try:
         case = get_phishing_investigation_service().decide(case_id, request.decision, request.notes, current_user)
         return {"success": True, "case": case}

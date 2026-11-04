@@ -152,6 +152,42 @@ The corrected candidate is `0eb26f393b4d3f88bd928421657313239d303adf` plus the l
 
 The saved phishing model loaded and performed direct synthetic inference with `model_used=true`; the local investigation assistant/model evaluation remains deferred. The generated report was downloaded with a matching case association and `%PDF-` header, but field extraction and visual rendering remain **unverified** because no PDF extraction/rendering tool was available. Browser acceptance remains open, Docker remains unverified, and this document does not declare production readiness.
 
+## Credential workflow addendum — 2026-11-04
+
+The credential-stuffing slice uses the shared authenticated import, case, audit,
+queue, approval, simulated-response, and report path. Focused backend coverage
+passed **45 tests** after enforcing analyst/admin classification permissions;
+rendered credential UI coverage passed **1 test**, and the existing phishing
+rendered checks passed **3 tests**. An authenticated isolated Mongo credential
+acceptance passed **1 test** against a fresh non-`acds` database, including
+unique indexes, event-time detection, duplicate import recovery, fresh service
+reload, evidence/provenance, and matching report generation. The shared Mongo
+and backup acceptance suites passed **13 tests** in a separate isolated run.
+
+Credential-specific independent-process race, credential backup/restore replay,
+Docker, and browser walkthrough remain unverified. Actual credential model
+evaluation is not claimed; the acceptance uses persisted explicit rule-based
+detection mode for synthetic login events. Failed-login patterns are not
+presented as confirmed compromise, and all response actions remain simulated.
+
+## Credential reliability addendum — 2026-11-04
+
+Credential reliability acceptance is **PASS** on a fresh authenticated,
+isolated Mongo database: **4 passed in 36.57s**. It covered independent
+process duplicate imports, event-time/out-of-order and overlapping windows,
+payload conflicts, assignment and approval/execution races, proposal
+invalidation, credential backup/quiescence/restore, replay idempotency, and
+post-restore approval safety. Credential events, alerts, response
+recommendations, shared imports/cases/audits, reports, and PDFs were included
+in the verified backup scope.
+
+Focused regressions remained **45 passed, 9 warnings**. The broader shared
+Mongo regression was **12 passed, 1 failed, 1 warning** because the existing
+email stale-worker test observed both workers completing where it expects a
+`StateConflict`; this remains a shared phishing recovery blocker and is not
+counted as credential acceptance. Browser and Docker acceptance remain
+unverified, and actual credential-model evaluation remains deferred.
+
 ## Docker acceptance addendum — 2026-11-04
 
 Docker compatibility was checked for release candidate `0eb26f393b4d3f88bd928421657313239d303adf`. C: had 10.96 GB free. The Docker CLI was present, but the bounded `docker version` probe timed out after five seconds and `com.docker.service` was stopped. No isolated Compose project, build, container, volume, or existing service was touched. See [SOC_DOCKER_ACCEPTANCE.md](SOC_DOCKER_ACCEPTANCE.md). Docker/Linux workflow acceptance remains **BLOCKED**.

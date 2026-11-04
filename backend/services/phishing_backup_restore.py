@@ -42,6 +42,9 @@ COLLECTIONS = {
     "audit": "phishing_investigation_audit",
     "agent_runs": "phishing_investigation_agent_runs",
     "reports": "incident_reports",
+    "credential_events": "credential_login_events",
+    "credential_alerts": "credential_stuffing_alerts",
+    "credential_response_actions": "credential_response_actions",
 }
 MANIFEST_NAME = "manifest.json"
 QUIESCENCE_COLLECTION = "phishing_backup_control"
@@ -418,7 +421,13 @@ def verify_restored_backup(client: MongoClient, database_name: str, report_direc
         collection = database[details["name"]]
         count = collection.count_documents({})
         index_names = set(collection.index_information())
-        expected_indexes = {index["name"] for index in details.get("indexes", [])} | {"_id_"}
+        # Mongo does not materialize an empty collection's implicit _id index
+        # until a document or explicit index is created. Do not mark an
+        # intentionally empty exported collection invalid for that absence;
+        # explicit indexes from the manifest remain mandatory.
+        expected_indexes = {index["name"] for index in details.get("indexes", [])}
+        if count > 0:
+            expected_indexes.add("_id_")
         checks["collections"][label] = {"count": count, "expected_count": details["count"], "indexes": sorted(index_names), "indexes_ok": expected_indexes.issubset(index_names)}
         checks["passed"] = checks["passed"] and count == details["count"] and expected_indexes.issubset(index_names)
     for report in manifest.get("report_files", []):

@@ -5,11 +5,12 @@ Phase 1 rule-based endpoints for suspicious login behavior.
 """
 
 from datetime import datetime
-from typing import List, Optional
+import json
+from typing import Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, Query, Depends
+from fastapi import APIRouter, HTTPException, Query, Depends, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 try:
     from services.credential_stuffing_service import get_credential_stuffing_service
@@ -18,11 +19,20 @@ except ImportError:
     from backend.services.credential_stuffing_service import get_credential_stuffing_service
     from backend.api.routes.auth import get_current_user
 
+try:
+    from services import phishing_investigation_service as investigation_module
+    from services.phishing_investigation_service import EventConflict, PersistenceUnavailable, StateConflict, get_phishing_investigation_service
+except ImportError:
+    from backend.services import phishing_investigation_service as investigation_module
+    from backend.services.phishing_investigation_service import EventConflict, PersistenceUnavailable, StateConflict, get_phishing_investigation_service
+
 
 router = APIRouter(prefix="/credential-stuffing", tags=["Credential Stuffing Detection"])
 
 
 class LoginEventRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     username: str = Field(..., min_length=1, description="Local account username involved in the login event")
     ip_address: str = Field(..., min_length=1, description="Source IP address observed by ACDS")
     success: bool = Field(default=False, description="Whether the login succeeded")
@@ -32,6 +42,8 @@ class LoginEventRequest(BaseModel):
 
 
 class AnalyzeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     events: List[LoginEventRequest] = Field(..., min_length=1, description="One or more login events to analyze")
 
 
@@ -53,6 +65,34 @@ class DemoRunRequest(BaseModel):
     scenario_version: str = Field(..., min_length=1)
 
 
+class CredentialLoginImportRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_record_id: str = Field(..., min_length=1, max_length=200)
+    event_id: str = Field(..., min_length=1, max_length=200)
+    event_time: datetime
+    account: str = Field(..., min_length=1, max_length=320)
+    source_ip: str = Field(..., min_length=1, max_length=64)
+    login_outcome: str = Field(..., pattern=r"^(success|failure)$")
+
+
+class CredentialLoginBatchImportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: str = Field("1.0", pattern=r"^1\.0$")
+    import_id: str = Field(..., min_length=1, max_length=200)
+    source: str = Field(..., min_length=1, max_length=128)
+    provenance: Dict[str, str] = Field(default_factory=dict)
+    records: List[CredentialLoginImportRecord] = Field(..., min_length=1, max_length=100)
+
+    @field_validator("provenance")
+    @classmethod
+    def validate_provenance(cls, value):
+        if len(value) > 32 or any(len(str(key)) > 128 or len(str(item)) > 512 for key, item in value.items()):
+            raise ValueError("provenance is limited to 32 bounded entries")
+        return value
+
+
 @router.get("/health")
 async def credential_stuffing_health(current_user: dict = Depends(get_current_user)):
     """Return module health and storage status."""
@@ -68,7 +108,7 @@ async def submit_login_event(request: LoginEventRequest, current_user: dict = De
     """Store a login event, analyze recent behavior, and return the detection result."""
     try:
         service = get_credential_stuffing_service()
-        return service.process_login_event(request.dict())
+        return service.process_login_event(request.model_dump())
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -78,7 +118,7 @@ async def analyze_login_events(request: AnalyzeRequest, current_user: dict = Dep
     """Analyze one or more login events with Phase 1 rule-based detection."""
     try:
         service = get_credential_stuffing_service()
-        events = [event.dict() for event in request.events]
+        events = [event.model_dump() for event in request.events]
         return service.analyze_events(events)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -168,6 +208,67 @@ async def simulate_credential_stuffing_attack(request: SimulateAttackRequest = S
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/investigations/import", status_code=201)
+async def import_credential_login_events(http_request: Request, current_user: dict = Depends(get_current_user)):
+    """Import bounded login metadata into the shared investigation foundation."""
+    if str(current_user.get("role", "user")) not in {"admin", "analyst"}:
+        raise HTTPException(status_code=403, detail="Analyst or admin role required for login-event import")
+    chunks = []
+    body_size = 0
+    async for chunk in http_request.stream():
+        body_size += len(chunk)
+        if body_size > investigation_module.MAX_IMPORT_BYTES:
+            raise HTTPException(status_code=413, detail=f"Import request exceeds {investigation_module.MAX_IMPORT_BYTES} bytes")
+        chunks.append(chunk)
+    try:
+        payload = json.loads(b"".join(chunks).decode("utf-8"))
+        request = CredentialLoginBatchImportRequest.model_validate(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=422, detail="Import request must be valid UTF-8 JSON") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="Invalid credential login import payload") from exc
+    try:
+        imported, idempotent = get_phishing_investigation_service().import_batch(
+            request.model_dump(mode="json"), current_user, event_kind="credential_login"
+        )
+        return {"success": True, "import": imported, "idempotent": idempotent, "processing": "synchronous", "contract": "credential-login-1.0"}
+    except EventConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PersistenceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Credential login import failed") from exc
+
+
+@router.get("/investigations/import/{import_id}")
+async def get_credential_login_import(import_id: str, current_user: dict = Depends(get_current_user)):
+    if str(current_user.get("role", "user")) not in {"admin", "analyst"}:
+        raise HTTPException(status_code=403, detail="Analyst or admin role required for import status")
+    imported = get_phishing_investigation_service().get_import(import_id)
+    if not imported or imported.get("event_kind") != "credential_login":
+        raise HTTPException(status_code=404, detail="Credential login import not found")
+    return {"success": True, "import": imported}
+
+
+@router.post("/investigations/import/{import_id}/resume")
+async def resume_credential_login_import(import_id: str, current_user: dict = Depends(get_current_user)):
+    if str(current_user.get("role", "user")) not in {"admin", "analyst"}:
+        raise HTTPException(status_code=403, detail="Analyst or admin role required for import recovery")
+    try:
+        imported = get_phishing_investigation_service().resume_import(import_id, current_user)
+        if imported.get("event_kind") != "credential_login":
+            raise KeyError(import_id)
+        return {"success": True, "import": imported, "processing": "synchronous_resume"}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Credential login import not found") from exc
+    except (StateConflict, EventConflict) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PersistenceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @router.get("/demo/scenarios")

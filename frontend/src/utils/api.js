@@ -566,9 +566,9 @@ export const submitPhishingDecision = async (caseId, decision, notes = "") => {
   }
 };
 
-export const approvePhishingResponse = async (caseId, approved, notes = "") => {
+export const approvePhishingResponse = async (caseId, approved, notes = "", expectedProposalVersion = null) => {
   try {
-    const response = await api.post(`/threats/investigations/${caseId}/response/approval`, { approved, notes });
+    const response = await api.post(`/threats/investigations/${caseId}/response/approval`, { approved, notes, ...(expectedProposalVersion ? { expected_proposal_version: expectedProposalVersion } : {}) });
     return response.data;
   } catch (error) {
     throw error.response?.data || { message: "Response approval failed" };
@@ -610,6 +610,25 @@ export const cancelPhishingInvestigationAssistant = async (runId) => {
   } catch (error) {
     throw error.response?.data || { message: "Assistant cancellation failed" };
   }
+};
+
+export const importCredentialLoginBatch = async (payload) => {
+  try {
+    const response = await api.post("/credential-stuffing/investigations/import", payload);
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Credential login import failed" };
+  }
+};
+
+export const getCredentialLoginImport = async (importId) => {
+  const response = await api.get(`/credential-stuffing/investigations/import/${encodeURIComponent(importId)}`);
+  return response.data;
+};
+
+export const resumeCredentialLoginImport = async (importId) => {
+  const response = await api.post(`/credential-stuffing/investigations/import/${encodeURIComponent(importId)}/resume`);
+  return response.data;
 };
 export const runCredentialStuffingDemo = async (scenarioId, scenarioVersion) => {
   const response = await api.post("/credential-stuffing/demo/runs", {

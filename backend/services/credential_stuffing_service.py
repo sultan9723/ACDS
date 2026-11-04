@@ -36,6 +36,8 @@ REPORTS_COLLECTION = "credential_stuffing_reports"
 REPORTS_DIR = Path(__file__).resolve().parents[2] / "reports" / "credential_stuffing"
 
 WINDOW_MINUTES = 5
+CREDENTIAL_EVENT_SCHEMA_VERSION = "1.0"
+CREDENTIAL_DETECTOR_VERSION = "credential-rules-1.0"
 MODEL_FEATURE_COLUMNS = [
     "failed_attempts_from_ip",
     "unique_usernames_from_ip",
@@ -119,17 +121,45 @@ class CredentialStuffingService:
             "model_load_error": self.model_load_error,
         }
 
-    def process_login_event(self, event: Dict[str, Any]) -> Dict[str, Any]:
+    def process_login_event(self, event: Dict[str, Any], additional_events: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         self._ensure_indexes()
 
         normalized_event = self._normalize_event(event)
-        event_id = self._store_login_event(normalized_event)
-        result = self._detect(normalized_event)
+        event_id = normalized_event["event_id"]
+        existing = self._collection(LOGIN_EVENTS_COLLECTION).find_one({"event_id": normalized_event["event_id"]})
+        if existing:
+            comparable = ("event_id", "account", "username", "source_ip", "ip_address", "login_outcome", "success", "event_time", "timestamp")
+            if any(existing.get(key) != normalized_event.get(key) for key in comparable):
+                raise ValueError("event_id is already associated with different login content")
+        else:
+            try:
+                self._store_login_event(normalized_event)
+            except Exception as exc:
+                # A concurrent worker may have won the unique event insert.
+                # Reload that durable winner and continue idempotently; do not
+                # turn a duplicate event into a failed import result.
+                if exc.__class__.__name__ != "DuplicateKeyError":
+                    raise
+                existing = self._collection(LOGIN_EVENTS_COLLECTION).find_one({"event_id": normalized_event["event_id"]})
+                if not existing:
+                    raise
+                if any(existing.get(key) != normalized_event.get(key) for key in comparable):
+                    raise ValueError("event_id is already associated with different login content")
+        result = self._detect(normalized_event, additional_events=additional_events)
 
         alert = None
         if result["risk_score"] >= 0.40:
-            alert = self._store_alert(normalized_event, result, source="login-event")
-            self._store_response_action(alert, result)
+            alert = self._collection(ALERTS_COLLECTION).find_one({"event_id": normalized_event["event_id"]})
+            if not alert:
+                try:
+                    alert = self._store_alert(normalized_event, result, source="login-event")
+                    self._store_response_action(alert, result)
+                except Exception as exc:
+                    if exc.__class__.__name__ != "DuplicateKeyError":
+                        raise
+                    alert = self._collection(ALERTS_COLLECTION).find_one({"event_id": normalized_event["event_id"]})
+                    if not alert:
+                        raise
 
         return {
             "success": True,
@@ -147,6 +177,8 @@ class CredentialStuffingService:
             "model_path": result["model_path"],
             "model_prediction": result["model_prediction"],
             "model_confidence": result["model_confidence"],
+            "event": self._public_event(normalized_event),
+            "alert": self._serialize(alert) if alert else None,
         }
 
     def analyze_events(self, events: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -445,10 +477,12 @@ class CredentialStuffingService:
         if get_collection is None:
             raise RuntimeError("MongoDB get_collection is unavailable")
 
+        self._collection(LOGIN_EVENTS_COLLECTION).create_index([("event_id", 1)], unique=True, name="credential_event_id_unique")
         self._collection(LOGIN_EVENTS_COLLECTION).create_index([("timestamp", -1)])
         self._collection(LOGIN_EVENTS_COLLECTION).create_index([("ip_address", 1), ("timestamp", -1)])
         self._collection(LOGIN_EVENTS_COLLECTION).create_index([("username", 1), ("timestamp", -1)])
         self._collection(ALERTS_COLLECTION).create_index([("alert_id", 1)], unique=True)
+        self._collection(ALERTS_COLLECTION).create_index([("event_id", 1)], unique=True, name="credential_alert_event_id_unique")
         self._collection(ALERTS_COLLECTION).create_index([("created_at", -1)])
         self._collection(ALERTS_COLLECTION).create_index([("severity", 1)])
         self._collection(RESPONSE_ACTIONS_COLLECTION).create_index([("alert_id", 1)])
@@ -469,8 +503,22 @@ class CredentialStuffingService:
             raise RuntimeError(f"MongoDB collection unavailable: {name}")
         return collection
 
+    @staticmethod
+    def _assert_writes_allowed(collection) -> None:
+        """Honor the shared backup quiescence gate when Mongo is in use."""
+        if getattr(collection, "database", None) is None:
+            return
+        try:
+            from services.phishing_backup_restore import assert_writes_allowed
+        except ImportError:
+            from backend.services.phishing_backup_restore import assert_writes_allowed
+        assert_writes_allowed(collection)
+
     def _normalize_event(self, event: Dict[str, Any]) -> Dict[str, Any]:
-        timestamp = event.get("timestamp") or event.get("occurred_at")
+        # The versioned import contract names this field ``event_time``;
+        # retain legacy ``timestamp``/``occurred_at`` compatibility without
+        # silently substituting ingestion time for a supplied event time.
+        timestamp = event.get("event_time") or event.get("timestamp") or event.get("occurred_at")
         if isinstance(timestamp, str):
             timestamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
         if timestamp is None:
@@ -478,15 +526,27 @@ class CredentialStuffingService:
         if timestamp.tzinfo is None:
             timestamp = timestamp.replace(tzinfo=timezone.utc)
 
+        account = str(event.get("account") or event.get("username", "unknown")).strip().lower()
+        source_ip = str(event.get("source_ip") or event.get("ip_address") or event.get("ip") or "unknown").strip()
+        outcome = str(event.get("login_outcome") or ("success" if event.get("success") else "failure")).strip().lower()
         return {
+            "schema_version": event.get("schema_version") or CREDENTIAL_EVENT_SCHEMA_VERSION,
             "event_id": event.get("event_id") or f"CLE-{uuid.uuid4().hex[:10].upper()}",
-            "username": str(event.get("username", "unknown")).strip().lower(),
-            "ip_address": str(event.get("ip_address") or event.get("ip") or "unknown").strip(),
-            "success": bool(event.get("success", False)),
+            "account": account,
+            "username": account,
+            "source_ip": source_ip,
+            "ip_address": source_ip,
+            "login_outcome": outcome,
+            "success": outcome == "success",
+            "event_time": timestamp,
             "timestamp": timestamp,
+            "ingested_at": event.get("ingested_at") or datetime.now(timezone.utc),
             "user_agent": event.get("user_agent") or "unknown",
             "country": event.get("country") or "unknown",
             "source": event.get("source", "api"),
+            "source_namespace": event.get("source_namespace"),
+            "source_record_id": event.get("source_record_id"),
+            "provenance": event.get("provenance") or {},
             "is_synthetic": bool(event.get("is_synthetic", False)),
             "run_id": event.get("run_id"),
             "scenario_id": event.get("scenario_id"),
@@ -495,7 +555,9 @@ class CredentialStuffingService:
         }
 
     def _store_login_event(self, event: Dict[str, Any]) -> str:
-        self._collection(LOGIN_EVENTS_COLLECTION).insert_one(event.copy())
+        collection = self._collection(LOGIN_EVENTS_COLLECTION)
+        self._assert_writes_allowed(collection)
+        collection.insert_one(event.copy())
         return event["event_id"]
 
     def _detect(self, event: Dict[str, Any], additional_events: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
@@ -701,7 +763,9 @@ class CredentialStuffingService:
             "created_at": datetime.now(timezone.utc),
             "updated_at": datetime.now(timezone.utc),
         }
-        self._collection(ALERTS_COLLECTION).insert_one(alert.copy())
+        collection = self._collection(ALERTS_COLLECTION)
+        self._assert_writes_allowed(collection)
+        collection.insert_one(alert.copy())
         return alert
 
     def _store_response_action(self, alert: Dict[str, Any], result: Dict[str, Any]) -> None:
@@ -714,7 +778,9 @@ class CredentialStuffingService:
             "details": "Phase 1 records recommended response actions only.",
             "created_at": datetime.now(timezone.utc),
         }
-        self._collection(RESPONSE_ACTIONS_COLLECTION).insert_one(action_doc)
+        collection = self._collection(RESPONSE_ACTIONS_COLLECTION)
+        self._assert_writes_allowed(collection)
+        collection.insert_one(action_doc)
 
     def _build_pdf_report(self, report_path: Path, alert: Dict[str, Any], feedback_doc: Optional[Dict[str, Any]]) -> None:
         styles = getSampleStyleSheet()

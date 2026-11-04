@@ -260,6 +260,8 @@ class IncidentReportGenerator:
                 return "Malware"
             elif "ransomware" in threat_type:
                 return "Ransomware"
+            elif "credential" in threat_type or "stuffing" in threat_type:
+                return "Credential Stuffing"
             elif "phishing" in threat_type:
                 return "Phishing"
         
@@ -307,6 +309,11 @@ class IncidentReportGenerator:
             details["user"] = threat_data.get("user", "N/A")
             details["command_id"] = threat_data.get("command_id", "N/A")
             details["behavior_categories"] = threat_data.get("behavior_categories", [])
+
+        elif threat_type == "Credential Stuffing":
+            details["subject"] = threat_data.get("account", "Unknown account")
+            details["source"] = threat_data.get("source_ip", "Unknown source IP")
+            details["login_outcome"] = threat_data.get("login_outcome", "Unknown")
         
         return details
     
@@ -450,6 +457,11 @@ class IncidentReportGenerator:
             threat_data.append(["Process Name:", threat_details.get("process_name", "N/A")])
             threat_data.append(["User Account:", threat_details.get("user", "N/A")])
             threat_data.append(["Command ID:", threat_details.get("command_id", "N/A")])
+
+        elif threat_type == "Credential Stuffing":
+            threat_data.append(["Account:", threat_details.get("subject", "Unknown")])
+            threat_data.append(["Source IP:", threat_details.get("source", "Unknown")])
+            threat_data.append(["Observed outcome:", threat_details.get("login_outcome", "Unknown")])
         
         threat_table = Table(threat_data, colWidths=[1.5*inch, 5*inch])
         threat_table.setStyle(TableStyle([
@@ -527,6 +539,9 @@ class IncidentReportGenerator:
             behaviors = threat_details.get("behavior_categories", [])
             if behaviors:
                 analysis_parts.append(f"<b>Malicious Behaviors:</b> {', '.join([b.replace('_', ' ').title() for b in behaviors])}<br/>")
+
+        elif threat_type == "Credential Stuffing":
+            analysis_parts.append("<b>Interpretation:</b> Failed-login patterns indicate suspicious credential-stuffing activity; they do not confirm account compromise.<br/>")
         
         if analysis_parts:
             story.append(Paragraph(''.join(analysis_parts), normal_style))
@@ -605,6 +620,13 @@ class IncidentReportGenerator:
                 "5. Review and strengthen backup procedures",
                 "6. Implement network segmentation to limit ransomware spread",
                 "7. Report the incident to law enforcement and regulatory bodies"
+            ]
+        elif threat_type == "Credential Stuffing":
+            recommendations = [
+                "1. Review the targeted accounts and source IP evidence",
+                "2. Require analyst approval before any account or IP control",
+                "3. Confirm successful logins and account ownership with the identity team",
+                "4. Treat this report as suspicious activity, not confirmed compromise",
             ]
         else:
             recommendations = [
