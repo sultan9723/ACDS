@@ -258,6 +258,28 @@ artifact is absent. Browser, Docker, visual PDF, Mongo restart/crash recovery,
 and detector-effectiveness acceptance remain unverified. No real malware or
 enforcement action was used.
 
+## Pilot closeout — 2026-11-06
+
+Tested source revision: `1bdfd5e147b7c677e990fa2936c001fb6a282f3e`. The working
+tree contains additional uncommitted source, test, and documentation changes;
+results below are not claims about the commit in isolation.
+
+The phishing retest is **USER-REPORTED**, not agent-observed. It is recorded as
+user evidence and is separate from automated test results. No browser click-
+through, screenshot, console inspection, or network-panel inspection was
+performed by the agent, so unobserved browser checks remain **UNVERIFIED**.
+
+Automated/host evidence: focused PDF/history tests passed (5), rendered
+frontend tests passed (7), lint passed, and the production build passed.
+The isolated host API workflow and extracted PDF content were tested with
+synthetic data. These results do not establish browser or Docker acceptance.
+
+Docker installation remains **BLOCKED**: the single 10-second Docker Engine
+probe timed out without returning a server version. Builder, Compose startup,
+four-module container execution, and container restart persistence were not
+run. Visual PDF inspection and actual local-model evaluation remain
+unverified/deferred. The product is not marked production-ready.
+
 ## Four-module integrated pilot matrix — 2026-11-04
 
 The following results are fresh authenticated isolated-Mongo runs. Each module
@@ -390,3 +412,12 @@ index-compatibility regression pass, but the live backend OpenAPI is stale
 relative to the source. Browser submission is therefore **FAIL pending a
 normal backend image/source reload**; no restart was performed. Downstream
 browser acceptance remains **BLOCKED**.
+
+The subsequent read-only Compose inspection confirmed backend source is baked
+into the image, with only data and report directories bind-mounted. A bounded
+`docker compose build backend` did not complete and was stopped at the build
+process only; no service, Mongo volume, report directory, frontend, or project
+identity was changed. Health remained healthy, but the live OpenAPI still
+lacked `/api/v1/threats/investigations/import`. Current backend code is not
+confirmed loaded, and browser submission remains **FAIL** pending a successful
+backend-only rebuild/recreate and retest.

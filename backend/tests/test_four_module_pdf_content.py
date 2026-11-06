@@ -164,3 +164,44 @@ def test_shared_service_generates_from_persisted_synthetic_cases(tmp_path, monke
         assert case["event"]["event_id"] in text
         assert case["evidence"]["items"][0] in text
         assert "SUPERSECRET" not in text
+
+
+def test_report_uses_recorded_simulated_action_outcomes(tmp_path):
+    generator = IncidentReportGenerator(str(tmp_path))
+    case = _case("phishing", "case-action", "evt-action", "heuristic", "recorded evidence", "true_positive", "simulated_completed")
+    report = generator.generate_incident_report(
+        {
+            "threat_id": case["case_id"],
+            "case_id": case["case_id"],
+            "module": "phishing",
+            "type": "phishing",
+            "severity": "HIGH",
+            "confidence": 0.9,
+            "status": "response_completed",
+            "case_version": case["updated_at"],
+            "analyst_decision": "true_positive",
+            "response_status": "simulated_completed",
+            "action_records": [
+                {
+                    "status": "simulated_completed",
+                    "execution_mode": "simulated",
+                    "actions": [{"action": "email_quarantine"}, {"action": "sender_notification"}],
+                }
+            ],
+            "source": case["event"]["source"],
+            "event_id": case["event"]["event_id"],
+            "email_subject": case["event"]["subject"],
+            "email_sender": case["event"]["sender"],
+        },
+        {
+            "detection": case["detection"],
+            "explainability": {"evidence": case["evidence"]["items"]},
+            "response": {"status": "simulated_completed"},
+        },
+        report_id="RPT-PHISHING-case-action",
+    )
+    text = _pdf_text(report.filepath).lower()
+    assert "email quarantine" in text
+    assert "sender notification" in text
+    assert "simulated completed" in text
+    assert "unknown (simulated)" not in text

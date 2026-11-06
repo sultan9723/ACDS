@@ -2,6 +2,9 @@
 
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
+import base64
+import re
+import zlib
 
 import pytest
 import jwt
@@ -17,6 +20,17 @@ from services.incident_report_generator import IncidentReportGenerator
 
 def _actor(role="admin"):
     return {"id": f"{role}-security", "email": f"{role}@security.test", "role": role, "is_active": True}
+
+
+def _extract_report_text(path):
+    chunks = []
+    for match in re.finditer(rb"stream\r?\n(.*?)~>endstream", Path(path).read_bytes(), re.S):
+        try:
+            encoded = match.group(1) + b"~>"
+            chunks.append(zlib.decompress(base64.a85decode(encoded, adobe=True)).decode("latin-1"))
+        except (ValueError, zlib.error, UnicodeDecodeError):
+            continue
+    return "\n".join(chunks)
 
 
 @pytest.fixture()
@@ -188,3 +202,44 @@ def test_investigation_report_is_idempotent_associated_and_retryable(isolated_se
         assert client.get(f"/api/v1/threats/investigations/{other['case_id']}/report/download").status_code == 404
     finally:
         app.dependency_overrides.clear()
+
+
+def test_report_regeneration_uses_latest_decision_and_simulated_response(isolated_service, tmp_path, monkeypatch):
+    """A completed decision/response must invalidate the earlier PDF snapshot."""
+    generator = IncidentReportGenerator(str(tmp_path / "reports"))
+    actor = _actor("admin")
+    monkeypatch.setattr("services.incident_report_generator.get_incident_report_generator", lambda: generator)
+
+    created = isolated_service.submit(
+        {"event_id": "report-refresh", "content": "verify account", "subject": "Synthetic refresh", "sender": "sender@example.test"},
+        actor,
+    )
+    case_id = created["case_id"]
+    initial = isolated_service.generate_report(case_id, actor)
+    initial_path = generator.get_report_filepath(initial["report_id"])
+    initial_text = _extract_report_text(initial_path)
+    initial_version = initial["report"]["case_version"]
+
+    decided = isolated_service.decide(case_id, "true_positive", "Synthetic decision", actor)
+    approved = isolated_service.approve_response(
+        case_id,
+        True,
+        actor,
+        expected_proposal_version=decided["response"]["proposal_version"],
+    )
+    completed = isolated_service.execute_response(case_id, actor)
+    refreshed = isolated_service.generate_report(case_id, actor)
+    refreshed_path = generator.get_report_filepath(refreshed["report_id"])
+    refreshed_text = _extract_report_text(refreshed_path)
+
+    assert refreshed["report"]["report_id"] == initial["report"]["report_id"]
+    assert refreshed["report"]["case_version"] != initial_version
+    assert refreshed["decision_history"][-1]["decision"] == "true_positive"
+    assert completed["response"]["status"] == "simulated_completed"
+    assert "true_positive" not in initial_text
+    assert "true_positive" in refreshed_text
+    assert "simulated_completed" in refreshed_text
+
+    repeated = isolated_service.generate_report(case_id, actor)
+    assert repeated["report"]["report_id"] == refreshed["report"]["report_id"]
+    assert Path(refreshed_path).read_bytes() == Path(generator.get_report_filepath(repeated["report_id"])).read_bytes()

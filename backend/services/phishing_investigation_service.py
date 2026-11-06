@@ -568,7 +568,10 @@ class PhishingInvestigationStore:
     def update_report(self, case_id: str, report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Persist report state without changing the case/response state."""
         with self._lock:
-            updates = {"report": copy.deepcopy(report), "report_id": report.get("report_id"), "updated_at": utc_now()}
+            # Report lifecycle writes are metadata changes, not case changes.
+            # Keep the case timestamp stable so report.case_version remains
+            # comparable across repeated generation requests.
+            updates = {"report": copy.deepcopy(report), "report_id": report.get("report_id")}
             if self.is_durable:
                 collection = self._require_collection(COLLECTION)
                 self._assert_writes_allowed(collection)
@@ -993,6 +996,7 @@ class PhishingInvestigationService:
             if not case:
                 raise KeyError(case_id)
             existing = case.get("report") or {}
+            current_case_version = case.get("updated_at") or utc_now()
             if existing.get("status") == "generated" and existing.get("report_id"):
                 try:
                     try:
@@ -1000,7 +1004,11 @@ class PhishingInvestigationService:
                     except ImportError:
                         from backend.services.incident_report_generator import get_incident_report_generator
                     metadata = get_incident_report_generator().get_report_by_id(existing["report_id"])
-                    if metadata and Path(str(metadata.get("filepath", ""))).is_file():
+                    if (
+                        metadata
+                        and Path(str(metadata.get("filepath", ""))).is_file()
+                        and existing.get("case_version") == current_case_version
+                    ):
                         return case
                 except Exception:
                     # A missing/unreadable artifact is retryable; do not
@@ -1008,7 +1016,7 @@ class PhishingInvestigationService:
                     pass
             requested_at = existing.get("requested_at") or utc_now()
             report_id = existing.get("report_id") or f"RPT-PHISHING-{case_id}"
-            case_version = case.get("updated_at") or utc_now()
+            case_version = current_case_version
             generating = {
                 "status": "generating",
                 "report_id": report_id,

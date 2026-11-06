@@ -15,7 +15,7 @@ import json
 # Try to import reportlab for PDF generation
 try:
     from reportlab.lib.pagesizes import letter
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image, KeepTogether
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.lib.units import inch
     from reportlab.lib import colors
@@ -430,8 +430,6 @@ class IncidentReportGenerator:
         story.append(Spacer(1, 0.3 * inch))
         
         # Threat Summary Section
-        story.append(Paragraph("THREAT SUMMARY", header_style))
-        
         # Format confidence
         conf_display = f"{confidence:.1f}%" if confidence > 1 else f"{confidence*100:.1f}%"
         
@@ -500,8 +498,13 @@ class IncidentReportGenerator:
             ('TOPPADDING', (0, 0), (-1, -1), 8),
             ('GRID', (0, 0), (-1, -1), 1, colors.HexColor('#fde68a')),
         ]))
-        story.append(threat_table)
-        story.append(Spacer(1, 0.2 * inch))
+        # Keep the summary heading and table together.  Without this, the
+        # final summary row can be stranded at the top of the next page.
+        story.append(KeepTogether([
+            Paragraph("THREAT SUMMARY", header_style),
+            threat_table,
+            Spacer(1, 0.2 * inch),
+        ]))
         
         # Content/Details Preview (type-specific)
         if threat_type == "Phishing" and threat_details.get("content_preview"):
@@ -582,21 +585,39 @@ class IncidentReportGenerator:
         action_time = response_result.get("timestamp", dt.strftime("%Y-%m-%d %H:%M:%S UTC"))
         
         actions_display = []
+
+        def _outcome_label(status_value, mode_value):
+            outcome = str(status_value).replace("_", " ").title() if status_value else "Outcome not recorded"
+            mode = str(mode_value).replace("_", " ").title() if mode_value else "Execution mode not recorded"
+            return f"{outcome} ({mode})"
+
         for action in (action_records or actions_taken):
-            if action:
-                if isinstance(action, dict):
-                    action_name = str(action.get("action") or action.get("action_type") or "response action").replace("_", " ").title()
-                    action_status = str(action.get("action_status") or "unknown").replace("_", " ").title()
-                    execution_mode = str(action.get("execution_mode") or "unknown").replace("_", " ").title()
-                    actions_display.append([action_name, f"{action_status} ({execution_mode})"])
-                else:
-                    action_name = str(action).replace("_", " ").title()
-                    actions_display.append([action_name, "Unknown (legacy record)"])
+            if not action:
+                continue
+            if isinstance(action, dict) and isinstance(action.get("actions"), list):
+                # Persisted response executions contain the recorded action
+                # list plus one recorded outcome/mode for the execution.
+                for recorded_action in action["actions"]:
+                    if isinstance(recorded_action, dict):
+                        action_name = str(recorded_action.get("action") or recorded_action.get("action_type") or "Action not recorded")
+                    else:
+                        action_name = str(recorded_action)
+                    actions_display.append([
+                        action_name.replace("_", " ").title(),
+                        _outcome_label(action.get("status") or action.get("action_status"), action.get("execution_mode")),
+                    ])
+            elif isinstance(action, dict):
+                action_name = str(action.get("action") or action.get("action_type") or "Action not recorded")
+                actions_display.append([
+                    action_name.replace("_", " ").title(),
+                    _outcome_label(action.get("status") or action.get("action_status"), action.get("execution_mode")),
+                ])
+            else:
+                actions_display.append([
+                    str(action).replace("_", " ").title(),
+                    _outcome_label(None, None),
+                ])
         if actions_display:
-            story.append(Paragraph(f"<i>Recorded response actions at: {action_time}; execution mode is shown below and does not imply real enforcement.</i>",
-                                 ParagraphStyle('ActionTime', parent=normal_style, fontSize=9, textColor=colors.gray)))
-            story.append(Spacer(1, 0.1 * inch))
-            
             actions_table = Table(actions_display, colWidths=[4*inch, 2*inch])
             actions_table.setStyle(TableStyle([
                 ('TEXTCOLOR', (0, 0), (0, -1), colors.HexColor('#16a34a')),
@@ -609,7 +630,12 @@ class IncidentReportGenerator:
                 ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor('#f0fdf4')),
                 ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#86efac')),
             ]))
-            story.append(actions_table)
+            story.append(KeepTogether([
+                Paragraph(f"<i>Recorded response actions at: {action_time}; execution mode is shown below and does not imply real enforcement.</i>",
+                          ParagraphStyle('ActionTime', parent=normal_style, fontSize=9, leading=11, textColor=colors.gray)),
+                Spacer(1, 0.1 * inch),
+                actions_table,
+            ]))
         else:
             story.append(Paragraph("No response was executed; recommendations only. No real enforcement was performed. Alert generated and logged for security team review.", normal_style))
         

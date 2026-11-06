@@ -162,6 +162,11 @@ const PhishingInvestigationPanel = ({ caseId = "", onCaseSelected = () => {}, in
   const evidence = caseData?.evidence || {};
   const isRansomware = caseType === "ransomware" || caseData?.case_type === "ransomware";
   const isMalware = caseType === "malware" || caseData?.case_type === "malware";
+  const decisionIds = new Set((caseData?.decision_history || []).map((item) => item.decision_id).filter(Boolean));
+  const historyEntries = [
+    ...(caseData?.decision_history || []).map((item) => ({ ...item, event_type: "analyst_decision" })),
+    ...(caseData?.audit_events || []).filter((item) => !(item.event_type === "analyst_decision" && item.details?.decision_id && decisionIds.has(item.details.decision_id))),
+  ];
 
   return (
     <section className="rounded-xl border border-cyan-500/20 bg-slate-900/70 p-5">
@@ -251,7 +256,7 @@ const PhishingInvestigationPanel = ({ caseId = "", onCaseSelected = () => {}, in
             </div>
           </details>          <details className="lg:col-span-2">
             <summary className="cursor-pointer text-xs font-semibold text-slate-400">Audit and decision history</summary>
-            <div className="mt-2 space-y-1 text-xs text-slate-500">{[...(caseData.decision_history || []), ...(caseData.audit_events || [])].map((item, index) => <p key={`${item.timestamp}-${index}`}>{item.timestamp} · {item.event_type || "analyst_decision"} · {item.outcome || item.decision} · {item.actor?.email || "unknown"}</p>)}</div>
+            <div className="mt-2 space-y-1 text-xs text-slate-500">{historyEntries.map((item, index) => <p key={`${item.audit_id || item.decision_id || item.timestamp}-${index}`}>{item.timestamp} · {item.event_type || "analyst_decision"} · {item.outcome || item.decision} · {item.actor?.email || "unknown"}</p>)}</div>
           </details>
         </div>
       )}
