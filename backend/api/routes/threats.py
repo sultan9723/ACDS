@@ -43,6 +43,11 @@ try:
 except ImportError:
     from backend.api.routes.auth import get_current_user, get_user_by_email
 
+try:
+    from services.phishing_knowledge_service import get_phishing_knowledge_service
+except ImportError:
+    from backend.services.phishing_knowledge_service import get_phishing_knowledge_service
+
 # Define request/response models
 class EmailScanRequest(BaseModel):
     content: str = Field(..., description="Email content to scan")
@@ -134,6 +139,16 @@ class PhishingCaseAssignmentRequest(BaseModel):
     expected_assignment_version: int = Field(..., ge=0)
 class InvestigationAgentStartRequest(BaseModel):
     request_key: Optional[str] = Field(None, min_length=1, max_length=200)
+
+
+class PhishingRunbookVersionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(..., min_length=1, max_length=200)
+    source: Dict[str, str]
+    review_date: str = Field(..., min_length=10, max_length=32)
+    applicability: Dict[str, Any]
+    guidance: List[Dict[str, str]] = Field(..., min_length=1, max_length=12)
 
 # Import services - Orchestrator-based architecture
 try:
@@ -964,12 +979,82 @@ async def start_phishing_investigation_agent(case_id: str, request: Investigatio
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+@router.post("/knowledge/phishing-runbooks/{runbook_id}/versions", status_code=201)
+async def create_phishing_runbook_version(
+    runbook_id: str,
+    request: PhishingRunbookVersionRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Create a bounded draft. Actor, version, and approval state are server-owned."""
+    if str(current_user.get("role", "user")) not in {"admin", "analyst"}:
+        raise HTTPException(status_code=403, detail="Analyst or admin role required to create a runbook draft")
+    try:
+        record = get_phishing_knowledge_service().create_version(runbook_id, request.model_dump(), current_user)
+        return {"success": True, "runbook": record}
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StateConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PersistenceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/knowledge/phishing-runbooks/{runbook_id}/versions/{version}/publish")
+async def publish_phishing_runbook_version(
+    runbook_id: str,
+    version: int,
+    current_user: dict = Depends(get_current_user),
+):
+    """Publish through existing admin authorization; approved content is immutable."""
+    if str(current_user.get("role", "user")) != "admin":
+        raise HTTPException(status_code=403, detail="Admin role required to publish phishing knowledge")
+    try:
+        record = get_phishing_knowledge_service().publish(runbook_id, version, current_user)
+        return {"success": True, "runbook": record}
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Runbook version not found") from exc
+    except StateConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PersistenceUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @router.get("/investigations/assistant/runs/{run_id}")
 async def get_phishing_investigation_agent_run(run_id: str, current_user: dict = Depends(get_current_user)):
     try:
         return {"success": True, "run": get_phishing_investigation_agent().get(run_id, current_user)}
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Assistant run not found") from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@router.get("/investigations/assistant/runs/{run_id}/citations/{runbook_id}/versions/{version}")
+async def get_phishing_assistant_runbook_citation(
+    run_id: str,
+    runbook_id: str,
+    version: int,
+    current_user: dict = Depends(get_current_user),
+):
+    """Resolve only a historical runbook version actually cited by this run."""
+    try:
+        run = get_phishing_investigation_agent().get(run_id, current_user)
+        cited = any(
+            item.get("runbook_id") == runbook_id and int(item.get("version", 0)) == int(version)
+            for item in (run.get("knowledge_citations") or [])
+        )
+        if not cited:
+            raise HTTPException(status_code=404, detail="Runbook citation was not recorded for this assistant run")
+        record = get_phishing_knowledge_service().resolve_historical(runbook_id, version, current_user)
+        return {"success": True, "runbook": record}
+    except HTTPException:
+        raise
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Assistant run or cited runbook version not found") from exc
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 

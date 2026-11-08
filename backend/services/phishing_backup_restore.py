@@ -41,6 +41,7 @@ COLLECTIONS = {
     "imports": "phishing_investigation_imports",
     "audit": "phishing_investigation_audit",
     "agent_runs": "phishing_investigation_agent_runs",
+    "knowledge_runbooks": "phishing_knowledge_runbooks",
     "reports": "incident_reports",
     "credential_events": "credential_login_events",
     "credential_alerts": "credential_stuffing_alerts",
@@ -181,6 +182,7 @@ def _document_key(document: Dict[str, Any], collection: str) -> Optional[str]:
         COLLECTIONS["investigations"]: "case_id",
         COLLECTIONS["imports"]: "import_id",
         COLLECTIONS["agent_runs"]: "run_id",
+        COLLECTIONS["knowledge_runbooks"]: "runbook_id",
         COLLECTIONS["reports"]: "report_id",
         COLLECTIONS["audit"]: "audit_id",
     }

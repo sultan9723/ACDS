@@ -159,9 +159,9 @@ an in-place downgrade.
 
 Included: the shared investigation/case collection (including phishing,
 credential, ransomware, and malware cases stored there), shared imports and
-audit, assistant run traces, incident-report metadata and associated PDFs, and
-credential login-event/alert/action state. Checksums and collection indexes are
-recorded and restored.
+audit, assistant run traces, versioned phishing runbook knowledge,
+incident-report metadata and associated PDFs, and credential login-event/alert/
+action state. Checksums and collection indexes are recorded and restored.
 
 Excluded: users, password hashes, JWT and other secrets, deployment
 configuration, model artifacts, legacy JSON scan stores, explicit local-

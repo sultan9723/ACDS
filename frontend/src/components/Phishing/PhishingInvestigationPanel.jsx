@@ -250,6 +250,7 @@ const PhishingInvestigationPanel = ({ caseId = "", onCaseSelected = () => {}, in
                 <p><span className="text-slate-500">Model:</span> {assistantRun.model_provider}/{assistantRun.model_version} · steps {assistantRun.step_count || 0}</p>
                 {assistantRun.failure_code && <p role="alert" className="text-amber-200">Assistant limitation: {assistantRun.failure_code}</p>}
                 {assistantRun.decision_summary?.summary && <p><span className="text-slate-500">Summary:</span> {assistantRun.decision_summary.summary}</p>}
+                {assistantRun.knowledge_citations?.length > 0 && <div><span className="text-slate-500">Approved guidance:</span><ul>{assistantRun.knowledge_citations.map((citation) => <li key={citation.runbook_id + "-" + citation.version}>{citation.runbook_id} v{citation.version}</li>)}</ul></div>}
                 {assistantRun.uncertainties?.length > 0 && <p><span className="text-slate-500">Uncertainty:</span> {assistantRun.uncertainties.join("; ")}</p>}
                 {assistantRun.tool_calls?.length > 0 && <details><summary className="cursor-pointer text-slate-500">Technical trace</summary><ul className="mt-2 space-y-1 text-slate-500">{assistantRun.tool_calls.map((call) => <li key={call.tool_call_id}>{call.tool} · {call.status} · {call.duration_ms} ms · {call.error_code || "ok"}</li>)}</ul></details>}
               </div>}
