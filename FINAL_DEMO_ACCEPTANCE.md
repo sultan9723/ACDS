@@ -421,3 +421,94 @@ identity was changed. Health remained healthy, but the live OpenAPI still
 lacked `/api/v1/threats/investigations/import`. Current backend code is not
 confirmed loaded, and browser submission remains **FAIL** pending a successful
 backend-only rebuild/recreate and retest.
+
+## Local pilot freeze - 2026-11-08
+
+Tested parent: `9f84ea76fb59b7f8e5851a0839766fd61c7f698a`; tests used that
+checkout plus the scoped credential UTC/provenance/reconciliation fixes,
+regressions and challenge harnesses in the commit containing this addendum.
+The prior HEAD alone is not credited with these results. Other working-tree
+changes remain excluded and preserved. This is a local scoped checkpoint,
+not a clean installation or production-readiness claim.
+
+| Gate | Status | Evidence |
+|---|---|---|
+| Malware offline comparison | PASS as experiment; candidate DEFERRED | 9 synthetic cases: baseline FP=3/FN=3; candidate FP=0/FN=5; no live adoption |
+| Detector failure safety | PASS automated | failed case persisted; import failed=1/completed=0; no safe verdict or response execution |
+| Credential order/approval preservation | PASS automated | 3 fresh Mongo databases; 12 events/3 alerts/1 case each; 7 equality assertions; late-event evidence preserves exact approval and prior audits |
+| Focused module regressions | PASS automated | 42 passed, 6 warnings, 8.82s; exit 0; includes shared ransomware workflow and UTC serialization regression |
+| Credential + malware Mongo | PASS automated | 5 passed, 1 warning, 40.20s; exit 0; fresh authenticated databases and test report directories |
+| Host startup/API | PRIOR automated evidence | installation/host workflow notes; no services started/restarted in this closeout |
+| Phishing browser retest | USER-REPORTED | existing SOC_BROWSER_ACCEPTANCE.md operator evidence; no new agent observation |
+| Docker installation | BLOCKED | prior 10-second Engine timeout; no retry |
+| Visual PDFs, browser remainder | UNVERIFIED | no new rendering or browser interaction |
+| Actual local-model evaluation | DEFERRED | no model/runtime installation |
+| Crash recovery, full-system recovery | UNVERIFIED | fresh-instance reload and scoped logical restore do not establish these |
+
+Exact bounded commands, from C:\ACDS:
+
+```powershell
+python test_cases/run_pilot_closeout.py --seconds 90 test_cases/evaluate_credential_import_order.py
+python test_cases/run_pilot_closeout.py --seconds 60 test_cases/evaluate_malware_candidate.py
+python test_cases/run_pilot_closeout.py --seconds 60 test_cases/evaluate_malware_synthetic_challenge.py
+python test_cases/run_pilot_closeout.py --seconds 180 -- -m pytest -q -rs --timeout=60 -o faulthandler_timeout=45 backend/tests/test_credential_investigation_workflow.py backend/tests/test_credential_stuffing_demo.py backend/tests/test_malware_investigation_workflow.py backend/tests/test_malware_demo.py backend/tests/test_phishing_investigation_slice.py backend/tests/test_ransomware_investigation_workflow.py
+python test_cases/run_pilot_closeout.py --seconds 180 -- -m pytest -q -rs --timeout=60 -o faulthandler_timeout=45 backend/tests/integration/test_credential_workflow_mongo_acceptance.py backend/tests/integration/test_malware_workflow_mongo_acceptance.py
+```
+
+The planned `backend/tests/test_malware_detection.py` does not exist; the actual
+malware workflow/demo files above were used. Final aggregate tests had no skips.
+Earlier four credential Mongo skips were caused by excessive generated database
+name length; corrected fixture names enabled real execution. Initial failures
+and the later passing results are retained in local .tmp logs, excluded from the
+commit. Results were captured to completion using bounded child processes.
+
+Executable: `C:\Users\DELL\AppData\Local\Programs\Python\Python312\python.exe`,
+Windows AMD64 Python 3.12.0. Versions: pytest 9.0.3, pymongo 4.19.0, motor 3.7.1,
+FastAPI 0.104.1, httpx 0.27.2, pydantic 2.5.0, scikit-learn 1.9.1. This environment
+is not the pinned release environment. Warnings include model training version
+1.7.2 versus installed sklearn 1.9.1, plus Pydantic/multipart deprecations.
+Dependency reproducibility and supported-version model inference remain release
+limitations. No dependencies were installed or changed. C: free space: 9.02 GiB.
+
+Prior verified host procedure (reused evidence, not a new startup pass): set
+process-local authenticated MONGO_URI with authSource=admin, a fresh isolated DB_NAME,
+separate INCIDENT_REPORTS_DIR, synthetic bootstrap admin credentials and JWT secret;
+start `python -m uvicorn main:app --host 127.0.0.1 --port <unused>` from backend;
+point a separate loopback frontend's VITE_API_URL at that backend's /api/v1.
+Existing host notes record health/login, import, persisted detail, approval,
+simulated execution and matching PDF checks. Keep the assistant provider unset;
+no scheduler/enforcement enablement is part of these steps. Historical temporary
+startup scripts are not committed installation tooling. Full reproducible startup
+from this new checkpoint remains unverified; consult SOC_INSTALLATION_ACCEPTANCE.md.
+
+Backup scope inspected in `phishing_backup_restore.COLLECTIONS`: shared cases,
+imports, audit, assistant runs and incident reports, plus credential login events,
+alerts and response recommendations; associated report files/checksums are included.
+Use the existing quiesced CLI procedure and restore only into an empty isolated DB
+and separate new report directory. This is scoped logical recovery, not an atomic
+live snapshot. Users/secrets/Mongo roles/configuration/model artifacts are excluded;
+legacy JSON incidents, legacy module histories/feedback/training stores, unrelated
+reports and writers outside these collections remain excluded. Credential restore
+uses a synthetic PDF-byte fixture for checksum/replay safety; it does not establish
+PDF visual/content correctness. Malware integration uses the existing report path.
+
+The local checkpoint excludes secrets, generated results/PDFs, runtime stores,
+node_modules and unrelated source. Candidate work and failure injection remain
+separate from production detector configuration. No production readiness claim.
+
+Final run evidence: `.tmp/closeout_utc_fixed_shared.log` (runner exit 0, 12.31s),
+`.tmp/closeout_utc_fixed_mongo.log` (runner exit 0, 42.66s),
+`.tmp/closeout_freeze_replay.log` (exit 0, 6.23s),
+`.tmp/closeout_freeze_candidate.log` (exit 0, 4.97s), and
+`.tmp/closeout_freeze_failure.log` (exit 0, 4.14s). No skips in these pytest runs.
+The added fresh-detector UTC replay assertion initially failed (1 failed/3 passed);
+the final five-test Mongo run includes that assertion and passes after fixing
+naive UTC serialization. Previously shifted stored snapshots are not migrated.
+
+These tests ran on the existing dirty checkout, not a clean release installation.
+Unrelated prior changes (including orchestrator deferred-response and demo BSON
+serialization changes) remain outside this checkpoint. Passing shared tests can
+depend on that working-tree context; this scoped commit alone is not a clean-tree
+acceptance claim. Frontend files were not changed and frontend checks were not
+rerun. Concurrent episode reconciliation versus analyst audit updates is not
+established by the sequential approval-preservation replay; retain that as a gap.

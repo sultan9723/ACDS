@@ -228,3 +228,217 @@ Credential backup/quiescence and post-restore approval safety were verified
 separately. No claim is made that stale-worker recovery and backup locking were
 exercised in one transaction. Browser and Docker acceptance remain
 unverified.
+
+## Synthetic credential challenge set — 2026-11-06
+
+Added `test_cases/credential_synthetic_challenge.json`, a versioned (`1.0`)
+synthetic-only set using `.test` accounts, TEST-NET IPs, and no passwords,
+tokens, customer data, or enforcement. It covers ordinary retries,
+legitimate shared-IP successes, repeated failures across six accounts, and a
+reverse-arrival replay of the same repeated-failure events.
+
+Exact command:
+
+```powershell
+$env:PYTHONPATH='.'; python test_cases/evaluate_credential_synthetic_challenge.py
+```
+
+Result: **completed successfully in 7.1s**. The evaluator uses a fresh
+in-memory collection set for each scenario, but calls the production
+`CredentialStuffingService.process_login_event` and `_detect` methods. It is
+isolated detector evidence, not authenticated Mongo acceptance.
+
+| Scenario | Expected | Observed | Triggered rules | False alert / miss |
+|---|---|---|---|---|
+| Ordinary retries | No alert | No alert; score 0.00 | None | No / No |
+| Legitimate shared-IP activity | No alert | No alert; score 0.25 | `unique_usernames_from_ip` (sub-threshold) | No / No |
+| Repeated failures across multiple accounts | Alert | Alert; score 0.70; 3 alert records as the stream crossed the threshold | `failed_attempts_from_ip`, `unique_usernames_from_ip`, `user_agent_variation` | No / No |
+
+The detector reported `fallback_rule_based` for all scenarios because the
+local model artifact was unavailable; no ML claim is made. The configured
+five-minute window and 0.40 alert threshold were unchanged. The repeated
+failure fixture intentionally has two failures per individual account, so
+`failed_attempts_for_username` did not trigger; the set instead exercised the
+IP-volume, account-cardinality, and user-agent-variation rules.
+
+The reverse-arrival replay used the exact same 12 event records in reverse
+arrival order. Chronological arrival produced an alert (score 0.70); reverse
+arrival produced no alert (score 0.00). This demonstrates arrival-order
+sensitivity in the current streaming path because each event is evaluated
+against events already stored with timestamps no later than that event. It is
+recorded as a detector limitation; rules, thresholds, and production code were
+not changed. A batch/reconciliation path would need separate verification
+before claiming order-independent detection.
+
+The generated result artifact is
+`test_cases/credential_synthetic_challenge_result.json`; it contains only
+synthetic detector output and no secrets. No browser, Docker, Mongo, restart,
+or customer-effectiveness claim follows from this challenge run.
+
+## Supported import-path order replay — 2026-11-06
+
+The synthetic evaluator and the authenticated import path use the same
+production detector: `CredentialStuffingService.process_login_event`, which
+calls `_detect` with the unchanged five-minute event-time window and 0.40
+alert threshold. The direct evaluator calls that method one event at a time
+without `additional_events`; it therefore measures the raw streaming path.
+
+The supported path is different at the service boundary:
+`POST /api/v1/credential-stuffing/investigations/import` →
+`PhishingInvestigationService.import_batch` → `_process_import` →
+`submit_credential` → `CredentialStuffingService.process_login_event`.
+`_process_import` passes the current batch as `additional_events`, reads
+durable event-time records, and performs the documented credential
+reconciliation pass before finalizing the import.
+
+Exact sanitized command shape (credentials were read from local `.env` in
+memory and were not printed):
+
+```powershell
+$env:ACDS_MONGO_ACCEPTANCE='1'
+$env:ACDS_MONGO_TEST_URI='<authenticated local URI with authSource=admin>'
+$env:ACDS_MONGO_TEST_DB='acds_acceptance_<unique-prefix>'
+$env:PYTHONPATH='.'
+python test_cases/evaluate_credential_import_order.py
+```
+
+The script generated three fresh `acds_acceptance_*` databases, refused the
+application database, and used the authenticated Mongo connection. It did not
+drop collections or modify existing data. The final output was:
+
+| Import shape | Durable events | Alert records | Cases | Matched alert event IDs | Case-associated source records |
+|---|---:|---:|---:|---|---|
+| Chronological single batch | 12 | 3 | 1 | Same three threshold-crossing IDs | records 9, 10, 11 |
+| Reverse-arrival single batch | 12 | 3 | 1 | Same three IDs | records 9, 10, 11 |
+| Two batches (first 6, then reverse last 6) | 12 | 3 | 1 | Same three IDs | records 9, 10, 11 |
+
+Final durable alert counts, event IDs, case counts, episode IDs, and the set
+of case-associated records agreed across all three databases. The case IDs
+were intentionally different because each database was fresh. Before the
+later reconciliation fix, the representative event differed between arrival
+orders; that prior result is retained as the defect evidence. The corrected
+replay is recorded below.
+
+The supported import contract accepts only `source_record_id`, `event_id`,
+`event_time`, `account`, `source_ip`, and `login_outcome`; the evaluator's
+extra user-agent fields are intentionally not part of this import contract.
+Accordingly, supported case evidence showed the IP-volume and unique-account
+rules, with `fallback_rule_based` mode because the local model artifact was
+unavailable. No ML or customer-effectiveness claim is made.
+
+The rerun completed successfully in 14.7s. The raw JSON evidence is in
+`test_cases/credential_import_order_result.json`. No source detector or
+threshold code was changed. Browser, Docker, and production acceptance
+remain unverified.
+
+## Arrival-order-stable episode evidence — 2026-11-06
+
+Root cause: a credential case was initially saved using whichever event first
+crossed the threshold. Reverse arrival could create the case from the latest
+event, while chronological arrival created it earlier; later events did not
+always trigger a second refresh. Alert documents and the deterministic episode
+ID were correct, but the case snapshot's representative event and observed
+facts differed.
+
+The fix defines the case summary as the **reconciled episode as a whole**.
+For the persisted five-minute episode, the representative event is selected
+by greatest event time, then greatest normalized event ID as a stable tie-break.
+Evidence now records the summary basis, representative event, event count,
+event IDs, window start/end, and complete observed facts. Reconciliation uses
+the already validated import batch when future events have not yet been
+persisted, then uses durable events on later updates.
+
+The persistence update is restricted to event, detection, evidence, audit, and
+updated timestamp fields. It cannot update `response`, proposal hashes,
+approval, or execution state. A `credential_episode_reconciled` audit entry is
+added when the snapshot changes; prior audit entries are retained.
+
+Focused regression:
+
+```powershell
+$env:PYTHONPATH='backend'; python -m pytest -q backend/tests/test_credential_investigation_workflow.py
+```
+
+Result: **5 passed, 2 warnings in 10.53s**. The regression confirms
+chronological and reverse replays have identical representative event,
+evidence, and detection snapshots, and that a late evidence refresh preserves
+an already approved response proposal exactly.
+
+Authenticated Mongo replay used three new isolated `acds_acceptance_*`
+databases:
+
+```powershell
+$env:ACDS_MONGO_ACCEPTANCE='1'
+$env:ACDS_MONGO_TEST_URI='<authenticated local URI with authSource=admin>'
+$env:ACDS_MONGO_TEST_DB='acds_acceptance_<unique-prefix>'
+$env:PYTHONPATH='.'
+python test_cases/evaluate_credential_import_order.py
+```
+
+Result: **completed in 13.0s**. Chronological single-batch, reverse
+single-batch, and two-batch (first six, then reverse last six) runs each
+persisted 12 events, 3 alert records, and 1 case. Matched alert IDs,
+representative case event, episode ID, and final case evidence all agreed.
+The comparison reported `final_case_evidence_equal=true`,
+`final_alert_counts_equal=true`, `final_case_counts_equal=true`, and
+`representative_case_event_equal=true`. Each case represented all 12 events
+with the same observed facts and `fallback_rule_based` mode.
+
+The isolated Mongo replay did not alter application data. Browser, Docker,
+crash-recovery, and production effectiveness remain unverified.
+
+
+## Pilot freeze replay corrections - 2026-11-08
+
+Base revision `9f84ea76fb59b7f8e5851a0839766fd61c7f698a` plus scoped changes.
+The previous replay exited 0 despite failed records. That result is superseded:
+all comparison and success conditions now assert, including nonzero expected
+event/alert/case counts. The harness patches the detector's runtime import
+namespace as well as its backend-qualified alias, avoiding the default DB path.
+
+Demonstrated defects fixed:
+
+- Mongo returns naive UTC timestamps; comparing them directly with incoming
+  aware UTC timestamps produced false payload conflicts. Normalize reloaded
+  events before idempotency comparisons, including the concurrent insert branch.
+- `_detect` now normalizes its representative event before comparing it with
+  additional events, preventing the reverse/split-batch reconciliation TypeError.
+- Preserve `source_event_id` through detector normalization. Reconciled cases
+  retain the submitted ID instead of substituting an internal hashed ID.
+- Define comparison fields before the concurrent-insert branch can use them.
+- Final replay regression exposed a second UTC bug: `json_safe` treated naive
+  Mongo UTC as Windows local time (12:01:50 became 07:01:50 UTC). Explicitly attach
+  UTC before serialization. The initial strengthened Mongo run failed 1/4 tests
+  with `event_id is already associated with different login content`; after the
+  fix, all five credential/malware Mongo tests pass. An offset-aware unit test
+  also confirms explicit offsets are converted, not stripped. Existing stored
+  timestamps are not migrated; any previously shifted snapshots need review.
+- Bound integration fixture names below Mongo's 63-character limit; the earlier
+  OperationFailure skips came from overlong test names. Adding ping alone did
+  not fix those skips, and should not be described as an authentication fix.
+
+The existing uncommitted episode reconciliation uses latest event-time plus
+stable event-ID ordering and preserves response fields. The freeze includes
+that reviewed implementation and its existing focused regression, rather than
+claiming it was already in the parent commit. Detector weights/thresholds and
+episode IDs are unchanged; existing cases are not migrated or rewritten here.
+
+```powershell
+python test_cases/run_pilot_closeout.py --seconds 90 test_cases/evaluate_credential_import_order.py
+```
+
+Final rerun exit **0**, **6.23s**, three fresh authenticated isolated databases. Each
+ordering persisted 12 events, 3 alerts, one case. All seven final comparison
+assertions passed: counts, event IDs, episode, associated record IDs,
+representative event and case evidence. Each database then classified/approved
+its case, imported a thirteenth late event, and asserted exact response equality,
+13-event evidence and preservation of preexisting audit IDs. No response was
+executed in this replay. The stored synthetic data and earlier failure logs
+were retained; no application records were targeted.
+
+Focused Mongo regression also verifies a fresh detector retries the persisted
+aware/naive UTC event idempotently (still 12 events) while a changed account
+conflicts. Shared integration tests cover independent-process assignment and
+execution races, proposal binding, backup quiescence/restore/replay and restored
+approval safety. These are simulated actions only. See FINAL_DEMO_ACCEPTANCE.md
+for final aggregate commands, counts and environment limitations.

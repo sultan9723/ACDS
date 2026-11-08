@@ -126,9 +126,10 @@ class CredentialStuffingService:
 
         normalized_event = self._normalize_event(event)
         event_id = normalized_event["event_id"]
+        comparable = ("event_id", "account", "username", "source_ip", "ip_address", "login_outcome", "success", "event_time", "timestamp")
         existing = self._collection(LOGIN_EVENTS_COLLECTION).find_one({"event_id": normalized_event["event_id"]})
         if existing:
-            comparable = ("event_id", "account", "username", "source_ip", "ip_address", "login_outcome", "success", "event_time", "timestamp")
+            existing = self._normalize_event(existing)
             if any(existing.get(key) != normalized_event.get(key) for key in comparable):
                 raise ValueError("event_id is already associated with different login content")
         else:
@@ -143,6 +144,7 @@ class CredentialStuffingService:
                 existing = self._collection(LOGIN_EVENTS_COLLECTION).find_one({"event_id": normalized_event["event_id"]})
                 if not existing:
                     raise
+                existing = self._normalize_event(existing)
                 if any(existing.get(key) != normalized_event.get(key) for key in comparable):
                     raise ValueError("event_id is already associated with different login content")
         result = self._detect(normalized_event, additional_events=additional_events)
@@ -546,6 +548,7 @@ class CredentialStuffingService:
             "source": event.get("source", "api"),
             "source_namespace": event.get("source_namespace"),
             "source_record_id": event.get("source_record_id"),
+            "source_event_id": event.get("source_event_id") or event.get("event_id"),
             "provenance": event.get("provenance") or {},
             "is_synthetic": bool(event.get("is_synthetic", False)),
             "run_id": event.get("run_id"),
@@ -561,6 +564,9 @@ class CredentialStuffingService:
         return event["event_id"]
 
     def _detect(self, event: Dict[str, Any], additional_events: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        # Mongo's default codec returns naive UTC; compare event-time windows
+        # using the same normalized UTC representation as incoming telemetry.
+        event = self._normalize_event(event)
         window_start = event["timestamp"] - timedelta(minutes=WINDOW_MINUTES)
         recent_events = self._recent_events(event, window_start)
 

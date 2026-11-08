@@ -88,6 +88,9 @@ def json_safe(value: Any) -> Any:
     if isinstance(value, tuple):
         return [json_safe(item) for item in value]
     if isinstance(value, datetime):
+        # PyMongo returns naive UTC by default, not machine-local time.
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
         return value.astimezone(timezone.utc).isoformat()
     if value.__class__.__name__ == "ObjectId":
         return str(value)
@@ -593,6 +596,39 @@ class PhishingInvestigationStore:
                     raise PersistenceUnavailable("Local phishing report association update failed") from exc
             return self.get(case_id)
 
+    def update_credential_episode_summary(self, case_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Update only the derived credential episode snapshot.
+
+        Response/approval fields are intentionally excluded from this update so
+        late event reconciliation cannot alter an approved proposal or action.
+        """
+        allowed = {"event", "detection", "evidence", "audit_events", "updated_at"}
+        safe_updates = {key: copy.deepcopy(value) for key, value in updates.items() if key in allowed}
+        with self._lock:
+            if self.is_durable:
+                collection = self._require_collection(COLLECTION)
+                self._assert_writes_allowed(collection)
+                try:
+                    result = collection.update_one(
+                        {"case_id": case_id, "case_type": "credential_stuffing"},
+                        {"$set": safe_updates},
+                    )
+                except Exception as exc:
+                    raise PersistenceUnavailable("Durable credential episode summary update failed") from exc
+                if result.matched_count != 1:
+                    return None
+            else:
+                data = self._read_local()
+                target = next((item for item in data.get("cases", []) if item.get("case_id") == case_id and item.get("case_type") == "credential_stuffing"), None)
+                if target is None:
+                    return None
+                target.update(safe_updates)
+                try:
+                    self._write_local(data)
+                except Exception as exc:
+                    raise PersistenceUnavailable("Local credential episode summary update failed") from exc
+            return self.get(case_id)
+
 
 _store: Optional[PhishingInvestigationStore] = None
 
@@ -730,6 +766,130 @@ class PhishingInvestigationService:
         material = f"credential-stuffing|{source_namespace}|{source_ip}|{bucket}"
         return f"cred_episode_{hashlib.sha256(material.encode('utf-8')).hexdigest()[:24]}"
 
+    def _reconcile_credential_episode(
+        self,
+        case: Dict[str, Any],
+        actor: Dict[str, Any],
+        additional_events: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Refresh a credential case from the complete durable episode.
+
+        The episode summary is defined by all persisted events in its five
+        minute episode. The representative event is the greatest event time,
+        then the greatest event ID, so arrival order cannot select the case
+        snapshot. Only event/detection/evidence/audit fields are updated;
+        response proposal and execution fields are deliberately untouched.
+        """
+        try:
+            from services.credential_stuffing_service import get_credential_stuffing_service, LOGIN_EVENTS_COLLECTION
+        except ImportError:
+            from backend.services.credential_stuffing_service import get_credential_stuffing_service, LOGIN_EVENTS_COLLECTION
+
+        detector = get_credential_stuffing_service()
+        source_event = case.get("event") or {}
+        namespace = str(source_event.get("source_namespace") or source_event.get("source") or "credential_api")
+        source_ip = str(source_event.get("source_ip") or "unknown")
+        collection = detector._collection(LOGIN_EVENTS_COLLECTION)
+        candidates = []
+        for item in collection.find({"source_namespace": namespace, "ip_address": source_ip}):
+            item_time = item.get("event_time") or item.get("timestamp")
+            if self._credential_episode_id(namespace, source_ip, item_time) == case.get("episode_id"):
+                candidates.append(item)
+        known_ids = {str(item.get("event_id")) for item in candidates}
+        for item in additional_events or []:
+            normalized = detector._normalize_event(item)
+            if (
+                str(normalized.get("event_id")) not in known_ids
+                and normalized.get("source_namespace") == namespace
+                and normalized.get("ip_address") == source_ip
+                and self._credential_episode_id(namespace, source_ip, normalized.get("event_time")) == case.get("episode_id")
+            ):
+                candidates.append(normalized)
+                known_ids.add(str(normalized.get("event_id")))
+        if not candidates:
+            return case
+
+        candidates.sort(key=lambda item: (
+            PhishingInvestigationStore._as_datetime(item.get("event_time") or item.get("timestamp")) or datetime.min.replace(tzinfo=timezone.utc),
+            str(item.get("event_id") or ""),
+        ))
+        representative = candidates[-1]
+        detection_result = detector._detect(representative, additional_events=candidates)
+        if detection_result.get("risk_score", 0) < 0.40:
+            return case
+
+        event = {
+            "schema_version": representative.get("schema_version", SCHEMA_VERSION),
+            "event_kind": "credential_login",
+            "event_id": representative.get("event_id"),
+            "event_time": representative.get("event_time") or representative.get("timestamp"),
+            "ingested_at": representative.get("ingested_at"),
+            "source": representative.get("source") or source_event.get("source"),
+            "source_namespace": namespace,
+            "source_record_id": representative.get("source_record_id"),
+            "source_event_id": representative.get("source_event_id") or representative.get("event_id"),
+            "provenance": representative.get("provenance") or source_event.get("provenance") or {},
+            "account": representative.get("account") or representative.get("username"),
+            "source_ip": source_ip,
+            "login_outcome": representative.get("login_outcome") or ("success" if representative.get("success") else "failure"),
+        }
+        detection = {
+            "is_credential_stuffing": True,
+            "confidence": detection_result.get("confidence"),
+            "risk_score": detection_result.get("risk_score"),
+            "severity": detection_result.get("severity"),
+            "mode": detection_result.get("detection_source", "rule_based"),
+            "detector_version": "credential-rules-1.0",
+            "status": "completed",
+        }
+        event_times = [PhishingInvestigationStore._as_datetime(item.get("event_time") or item.get("timestamp")) for item in candidates]
+        parsed_times = [item for item in event_times if item is not None]
+        evidence = {
+            "items": detection_result.get("evidence", []),
+            "observed_facts": detection_result.get("features", {}),
+            "window_minutes": 5,
+            "event_time": event.get("event_time"),
+            "event_ids": sorted(str(item.get("event_id")) for item in candidates),
+            "event_count": len(candidates),
+            "window_start": min(parsed_times).isoformat() if parsed_times else None,
+            "window_end": max(parsed_times).isoformat() if parsed_times else None,
+            "summary_basis": "reconciled_episode",
+            "representative_event_id": event.get("event_id"),
+            "limitations": ["Failed-login patterns indicate suspicious activity; they do not confirm account compromise."],
+        }
+        changed = (
+            case.get("event") != event
+            or case.get("detection") != detection
+            or case.get("evidence") != evidence
+        )
+        if not changed:
+            return case
+        refreshed = copy.deepcopy(case)
+        refreshed["event"] = event
+        refreshed["detection"] = detection
+        refreshed["evidence"] = evidence
+        self._audit(
+            refreshed,
+            "credential_episode_reconciled",
+            actor,
+            "updated",
+            {
+                "summary_basis": "reconciled_episode",
+                "representative_event_id": event.get("event_id"),
+                "event_count": len(candidates),
+                "proposal_preserved": True,
+            },
+        )
+        refreshed["updated_at"] = utc_now()
+        updated = self.store.update_credential_episode_summary(case["case_id"], {
+            "event": refreshed["event"],
+            "detection": refreshed["detection"],
+            "evidence": refreshed["evidence"],
+            "audit_events": refreshed.get("audit_events", []),
+            "updated_at": refreshed["updated_at"],
+        })
+        return updated or case
+
     def submit_credential(self, payload: Dict[str, Any], actor: Dict[str, Any], additional_events: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         """Persist one credential detection episode using the shared case foundation."""
         forbidden = {"password", "password_hash", "token", "access_token", "refresh_token", "secret"}
@@ -765,7 +925,8 @@ class PhishingInvestigationService:
             return {"event_id": event["event_id"], "case": None, "case_id": None, "detection": detection_result, "episode_id": episode_id}
         existing = self.store.find_by_episode(episode_id)
         if existing:
-            return {"event_id": event["event_id"], "case": existing, "case_id": existing.get("case_id"), "duplicate_episode": True, "detection": detection_result, "episode_id": episode_id}
+            refreshed = self._reconcile_credential_episode(existing, actor, additional_events=additional_events)
+            return {"event_id": event["event_id"], "case": refreshed, "case_id": refreshed.get("case_id"), "duplicate_episode": True, "detection": detection_result, "episode_id": episode_id}
         case = {
             "schema_version": SCHEMA_VERSION,
             "case_type": "credential_stuffing",
@@ -804,7 +965,8 @@ class PhishingInvestigationService:
         }
         self._audit(case, "credential_detection_completed", actor, "credential_stuffing", {"mode": case["detection"]["mode"], "detector_version": "credential-rules-1.0"})
         stored = self.store.save_new(case)
-        return {"event_id": event["event_id"], "case": stored, "case_id": stored.get("case_id"), "detection": detection_result, "episode_id": episode_id}
+        reconciled = self._reconcile_credential_episode(stored, actor, additional_events=additional_events)
+        return {"event_id": event["event_id"], "case": reconciled, "case_id": reconciled.get("case_id"), "detection": detection_result, "episode_id": episode_id}
 
     def submit_ransomware(self, payload: Dict[str, Any], actor: Dict[str, Any]) -> Dict[str, Any]:
         """Persist one inert behavioral telemetry event through the shared case path."""

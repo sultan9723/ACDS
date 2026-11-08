@@ -94,6 +94,75 @@ def test_credential_import_reuses_detector_and_shared_case_lifecycle(workflow):
     assert repeated["records"] == result["records"]
 
 
+def test_credential_episode_summary_is_order_independent_and_preserves_approval(workflow, tmp_path, monkeypatch):
+    actor = {"id": "a1", "email": "analyst@example.com", "role": "analyst"}
+    base = datetime(2026, 1, 1, 12, 20, tzinfo=timezone.utc)
+    records = [
+        {
+            "source_record_id": f"challenge-record-{index}",
+            "event_id": f"challenge-event-{index}",
+            "event_time": (base + timedelta(seconds=index * 10)).isoformat(),
+            "account": f"challenge-account-{index % 6}@acme.test",
+            "source_ip": "203.0.113.25",
+            "login_outcome": "failure",
+        }
+        for index in range(12)
+    ]
+
+    def run(order, name):
+        database = Database()
+        monkeypatch.setattr(credential_module, "get_collection", database.get)
+        detector = CredentialStuffingService()
+        detector._get_model = lambda: None
+        monkeypatch.setattr(credential_module, "get_credential_stuffing_service", lambda: detector)
+        service = PhishingInvestigationService(store=PhishingInvestigationStore(str(tmp_path / f"{name}.json"), persistence_mode="local"))
+        imported, _ = service.import_batch(
+            {"schema_version": "1.0", "import_id": f"order-{name}", "source": "synthetic-order", "records": order},
+            actor,
+            event_kind="credential_login",
+        )
+        case_id = next(item["case_id"] for item in imported["records"] if item.get("case_id"))
+        return service, case_id
+
+    chronological, chronological_id = run(records, "chronological")
+    reverse, reverse_id = run(list(reversed(records)), "reverse")
+    chronological_case = chronological.get(chronological_id)
+    reverse_case = reverse.get(reverse_id)
+    assert chronological_case["event"]["source_record_id"] == reverse_case["event"]["source_record_id"] == "challenge-record-11"
+    assert chronological_case["evidence"] == reverse_case["evidence"]
+    assert chronological_case["detection"] == reverse_case["detection"]
+    assert chronological_case["evidence"]["summary_basis"] == "reconciled_episode"
+    assert chronological_case["evidence"]["event_count"] == 12
+
+    classified = chronological.decide(chronological_id, "true_positive", "Synthetic episode", actor)
+    approved = chronological.approve_response(chronological_id, True, actor, expected_proposal_version=1)
+    proposal_before = approved["response"]
+    late_event = {
+        **records[-1],
+        "source_record_id": "challenge-record-late",
+        "event_id": "challenge-event-late",
+        "event_time": (base + timedelta(seconds=130)).isoformat(),
+        "source": "synthetic-order",
+        "source_namespace": "synthetic-order::json_batch",
+    }
+    chronological.submit_credential(
+        late_event,
+        actor,
+        additional_events=[*records, late_event],
+    )
+    refreshed = chronological.get(chronological_id)
+    assert refreshed["response"] == proposal_before
+    assert refreshed["evidence"]["event_count"] == 13
+    assert any(item["event_type"] == "credential_episode_reconciled" for item in refreshed["audit_events"])
+
+
+def test_case_serialization_preserves_mongo_utc_and_explicit_offsets():
+    naive = datetime(2026, 1, 1, 12, 0)
+    offset = naive.replace(tzinfo=timezone(timedelta(hours=5)))
+    assert investigation_module.json_safe({'event_time': naive}) == {'event_time': '2026-01-01T12:00:00+00:00'}
+    assert investigation_module.json_safe({'event_time': offset}) == {'event_time': '2026-01-01T07:00:00+00:00'}
+
+
 def test_credential_import_changed_payload_conflicts_and_secrets_are_rejected(workflow):
     service, _database = workflow
     actor = {"id": "a1", "email": "analyst@example.com", "role": "analyst"}

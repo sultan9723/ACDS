@@ -33,9 +33,12 @@ def isolated_mongo(monkeypatch):
         pytest.skip("Set ACDS_MONGO_TEST_URI and ACDS_MONGO_TEST_DB for Mongo acceptance")
     if configured_database.lower() == "acds":
         pytest.fail("Refusing credential acceptance target application database")
-    database = f"{configured_database}_{uuid.uuid4().hex[:12]}"
+    # Keep the generated name below MongoDB's 63-character database limit
+    # even when the operator supplies a descriptive acceptance prefix.
+    database = f"acds_acceptance_{uuid.uuid4().hex[:20]}"
     client = MongoClient(uri, serverSelectionTimeoutMS=1500, connectTimeoutMS=1500)
     try:
+        client.admin.command("ping")
         client[database].command("listCollections")
     except Exception as exc:
         client.close()
@@ -125,6 +128,13 @@ def test_authenticated_credential_import_reload_and_report(isolated_mongo, monke
     case = service.get(case_id)
     assert case["case_type"] == "credential_stuffing"
     assert case["event"]["source_event_id"] in {f"credential-event-{index}" for index in range(12)}
+    # A fresh detector reloads naive UTC from Mongo; identical aware UTC
+    # input must remain idempotent, and changed content must still conflict.
+    replay_detector = CredentialStuffingService()
+    replay_detector.process_login_event(case['event'])
+    assert _client[database]['credential_login_events'].count_documents({}) == 12
+    with pytest.raises(ValueError, match='different login content'):
+        replay_detector.process_login_event({**case['event'], 'account': 'changed@example.test'})
     assert case["evidence"]["window_minutes"] == 5
     assert "do not confirm account compromise" in case["evidence"]["limitations"][0].lower()
 
