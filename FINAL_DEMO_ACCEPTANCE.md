@@ -512,3 +512,67 @@ depend on that working-tree context; this scoped commit alone is not a clean-tre
 acceptance claim. Frontend files were not changed and frontend checks were not
 rerun. Concurrent episode reconciliation versus analyst audit updates is not
 established by the sequential approval-preservation replay; retain that as a gap.
+
+## Four-module local pilot final recheck - 2026-11-08
+
+Tested code revision: `3bb38c4e6772fbe688ff2bb4aed42f1a20ea2e7b`, descended
+from `9f84ea76fb59b7f8e5851a0839766fd61c7f698a`. That checkpoint already contains
+the credential reconciled-episode evidence fix, UTC normalization/serialization,
+source ID preservation, focused tests, credential/malware synthetic fixtures and
+evaluation harnesses, and acceptance updates. This follow-up checkpoint records
+completed reruns; it does not duplicate or alter those code changes. The unrelated
+dirty-tree context described above remains present and excluded from this commit.
+
+Exact commands, using the existing Python executable/version recorded above,
+from C:\ACDS (stdout/stderr saved to the named local logs):
+
+```powershell
+python test_cases/run_pilot_closeout.py --seconds 180 -- -m pytest -q -rs --timeout=60 -o faulthandler_timeout=45 backend/tests/test_credential_investigation_workflow.py backend/tests/test_credential_stuffing_demo.py backend/tests/test_malware_investigation_workflow.py backend/tests/test_malware_demo.py backend/tests/test_phishing_investigation_slice.py backend/tests/test_ransomware_investigation_workflow.py > .tmp/pilot_recheck_shared.log 2>&1
+python test_cases/run_pilot_closeout.py --seconds 180 -- -m pytest -q -rs --timeout=60 -o faulthandler_timeout=45 backend/tests/integration/test_credential_workflow_mongo_acceptance.py backend/tests/integration/test_malware_workflow_mongo_acceptance.py > .tmp/pilot_recheck_mongo.log 2>&1
+python test_cases/run_pilot_closeout.py --seconds 90 test_cases/evaluate_credential_import_order.py > .tmp/pilot_recheck_order.log 2>&1
+python test_cases/run_pilot_closeout.py --seconds 60 test_cases/evaluate_malware_synthetic_challenge.py > .tmp/pilot_recheck_failure.log 2>&1
+```
+
+| Automated check | Result | Exit / duration |
+|---|---|---|
+| Focused credential, malware, phishing and ransomware regressions | 42 passed, 6 warnings; no skips | 0 / pytest 8.49s, runner 11.52s |
+| Credential + malware authenticated isolated Mongo | 5 passed, 1 warning; no skips | 0 / pytest 43.23s, runner 45.86s |
+| Credential chronological/reverse/split-batch replay | All seven comparison assertions pass; 12 events, 3 alerts, 1 case per fresh database; 13th-event evidence refresh preserves exact approved response and prior audit IDs | 0 / 8.08s |
+| Malware three scored samples + injected failure | Ordinary PE and benign packed metadata falsely alert; suspicious metadata alerts; failure remains detection_failed, failed=1/completed=0, no safe verdict or execution | 0 / 5.11s |
+
+Known detector limitation: **ordinary PE executables can trigger malware alerts**.
+These are metadata-only heuristic findings, not confirmed infections. The three
+scored samples produce 2 false alerts and 0 misses; injected failure is excluded
+from accuracy counts. This small synthetic challenge is not real-world detection
+effectiveness. The separate nine-case candidate comparison above is prior evidence,
+not rerun here. The candidate remains offline; live rules/thresholds are unchanged.
+
+Host startup reference (instructions only, not executed in this recheck): reuse
+the validated host environment; securely supply process-local Mongo authentication,
+an explicit isolated DB_NAME, separate INCIDENT_REPORTS_DIR and synthetic admin/JWT
+configuration using the existing bootstrap procedure. Set ENFORCEMENT_ENABLED=false
+and leave INVESTIGATION_AGENT_PROVIDER unset. From backend, start
+`python -m uvicorn main:app --host 127.0.0.1 --port <unused-backend-port>`.
+From frontend, set VITE_API_URL to `http://127.0.0.1:<unused-backend-port>/api/v1`
+and run `npm run dev -- --host 127.0.0.1 --port <unused-frontend-port> --strictPort`.
+Do not reuse occupied ports or application data. This is a local development host
+procedure, not production deployment or newly verified clean installation.
+
+Backup scope remains shared investigations/imports/audit/assistant traces/report
+metadata, credential events/alerts/response recommendations, and associated PDF
+files/checksums. Use the existing enforced quiesced backup/validation/isolated-restore
+procedure; authentication users/secrets, model artifacts, configuration, legacy
+JSON/module histories and unrelated reports remain excluded. Passing scoped Mongo
+restore tests does not establish full-system recovery or a consistent live snapshot.
+
+Browser observations remain **USER-REPORTED**, not agent-observed. Docker remains
+**BLOCKED** by the previously recorded Engine timeout; no retry. Actual-model
+evaluation remains **DEFERRED**. Unobserved browser steps, visual PDF inspection,
+clean installation, host/Mongo crash recovery and detector effectiveness remain
+**UNVERIFIED**. Existing dependency-version mismatch warnings and concurrent audit
+reconciliation limitations remain open. No frontend changes/checks or service
+restarts occurred. No new features, enforcement or production-readiness claim.
+
+Only this recheck addendum is newly staged; pre-existing unrelated acceptance
+edits remain unstaged. The checkpoint inherits the verified code/tests/fixtures
+from 3bb38c4. Generated logs/PDFs, runtime data, secrets and node_modules are excluded.
