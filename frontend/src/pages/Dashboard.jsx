@@ -84,7 +84,7 @@ const Dashboard = () => {
   const analystNextStep = mostCriticalThreat
     ? `Review ${mostCriticalThreat.module || "threat"} incident ${
         mostCriticalThreat.id || ""
-      } and validate automated containment.`
+      } and review recorded response status; enforcement is not implied.`
     : "Monitor live feeds and refresh telemetry as new detections arrive.";
 
   const handleRefresh = async () => {
@@ -189,7 +189,7 @@ const Dashboard = () => {
             </span>
             <span className="inline-flex items-center gap-2 rounded-lg border border-cyan-500/20 bg-cyan-500/10 px-3 py-2 text-xs font-semibold text-cyan-200">
               <Bot className="h-3.5 w-3.5" />
-              {safeResponseActions.length} automated actions in feed
+              {safeResponseActions.length} response records in feed
             </span>
           </div>
 
@@ -219,10 +219,10 @@ const Dashboard = () => {
           tone={activeThreatCount > 0 ? "critical" : "safe"}
         />
         <StatsCard
-          title="Automated Actions"
+          title="Recorded Resolutions"
           value={automatedActionCount}
           icon={<ClipboardCheck className="h-5 w-5" />}
-          description="Containment and response actions recorded by ACDS"
+          description="Recorded status only; simulated/logged actions are not enforcement"
           tone="safe"
         />
         <StatsCard
@@ -268,7 +268,9 @@ const Dashboard = () => {
                   activeThreatCount > 0 ? "text-amber-300" : "text-emerald-300"
                 }`}
               >
-                {activeThreatCount > 0
+                {!telemetryAvailable
+                  ? "Security posture unavailable while telemetry is degraded."
+                  : activeThreatCount > 0
                   ? "ACDS is monitoring active threats."
                   : "No active threats are currently reported."}
               </p>

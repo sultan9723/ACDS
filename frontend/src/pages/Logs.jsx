@@ -56,8 +56,15 @@ const formatConfidence = (value) => {
 const getLogId = (log, index) =>
   log?.id || log?._id || log?.threat_id || `${log?.event || "event"}-${index}`;
 
-const getSeverity = (log) =>
-  log?.severity || log?.details?.severity || (log?.is_threat ? "MEDIUM" : "SAFE");
+const getSeverity = (log) => {
+  const states = [log?.event, log?.status, log?.detection?.status,
+    log?.details?.status, log?.details?.detection?.status];
+  if (states.some((state) => /error|fail|unavailable|interrupted/i.test(String(state || "")))) {
+    return "UNKNOWN";
+  }
+  return log?.severity || log?.details?.severity ||
+    (log?.is_threat === true ? "MEDIUM" : log?.is_threat === false ? "SAFE" : "UNKNOWN");
+};
 
 const getSubject = (log) =>
   log?.subject ||

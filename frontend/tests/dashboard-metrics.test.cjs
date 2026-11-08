@@ -82,6 +82,8 @@ test('dashboard renders missing telemetry as degraded and keeps zero historical 
   let html = render();
   assert.match(html, /Telemetry Degraded/);
   assert.match(html, /Unavailable/);
+  assert.doesNotMatch(html, /No active threats are currently reported/);
+  assert.doesNotMatch(html, /Containment and response actions/);
   assert.doesNotMatch(html, /97\.2|Protected/);
   global.dashboardFixture = {
     stats: { accuracy: 0, activeThreats: 0, autoResolved: 0 },
@@ -95,5 +97,6 @@ test('dashboard renders missing telemetry as degraded and keeps zero historical 
   assert.match(html, /2025-12-11/);
   assert.match(html, /Telemetry Degraded/);
   assert.doesNotMatch(html, /Protected/);
+  assert.doesNotMatch(html, /validate automated containment/);
   delete global.dashboardFixture;
 });

@@ -576,3 +576,49 @@ restarts occurred. No new features, enforcement or production-readiness claim.
 Only this recheck addendum is newly staged; pre-existing unrelated acceptance
 edits remain unstaged. The checkpoint inherits the verified code/tests/fixtures
 from 3bb38c4. Generated logs/PDFs, runtime data, secrets and node_modules are excluded.
+
+## Final defect sweep - 2026-11-08
+
+Tested revision before this scoped fix: `5c1a6031619542c0f55d5db781a3068e3a499ccd`.
+The isolated host stack was not running: short probes to `127.0.0.1:8017`,
+`:18082`, `:5174`, and `:18083` returned `WinError 10061` (connection refused).
+No service was restarted. Therefore live login/session refresh, cross-module
+import and refresh, PDF download/layout, and browser click-through are blocked or
+unverified below; prior API evidence is reused where explicitly unchanged.
+
+| Feature | Result | Evidence | Fix or remaining blocker |
+|---|---|---|---|
+| Auth/token rejection and protected assistant route | PASS automated; live UNVERIFIED | 31 backend tests, including auth hardening, report access, and provider-unavailable assistant; 4 warnings | Live login/session refresh requires the isolated host stack |
+| Queue/import/detail rendered flows | PASS rendered source checks | 20 frontend tests across queue, phishing import/detail, credential, ransomware, malware, assistant, dashboard and labels | API persistence after browser refresh remains unverified without runtime |
+| Credential evidence replay | PASS automated | Prior fresh-Mongo chronological/reverse/split replay: seven comparisons equal; approved response preserved after late evidence | No new runtime check; prior evidence reused |
+| Four-module persisted evidence/reload | PASS prior automated host/Mongo evidence; live UNVERIFIED | Prior module regressions and isolated Mongo checks; no current ports available | Browser/runtime retest remains blocked |
+| PDF association/freshness/content | PASS prior API/text extraction; visual UNVERIFIED | Prior regeneration regression and extracted case/decision/simulated outcome; no visual renderer available | Live download and visual layout require runtime/tooling |
+| Failed detection and action labeling | PASS | Malware failure harness persists `detection_failed`; 8 focused UI label/assistant checks pass | No enforcement enabled |
+| Dashboard degraded state | FIXED and PASS | Before fix, degraded synthetic state rendered ?No active threats are currently reported?; regression now requires degraded wording and no ?Protected? | Changed fallback to explicit unavailable posture |
+| Activity-log failure state | FIXED and PASS | Before fix, `is_threat: false` on an error/failure could render `SAFE`; synthetic regression now returns `UNKNOWN` | Missing/failed state no longer defaults safe |
+| Simulated resolution wording | FIXED and PASS | Before fix, synthetic simulated resolution rendered ?Threat resolved automatically?; rendered regression now requires non-enforcement wording and execution mode | UI now says resolution recorded and enforcement is not implied |
+| Assistant unavailable/no case mutation | PASS automated; live UNVERIFIED | Provider-unavailable API test now asserts case equality before/after; assistant UI checks pass | No configured provider; live panel requires runtime |
+| Browser observations | USER-REPORTED only | Existing `SOC_BROWSER_ACCEPTANCE.md` record | No agent-observed browser session |
+| Docker installation | BLOCKED | Previously recorded Docker Engine timeout | No retry |
+
+Exact final-sweep commands and results:
+
+```powershell
+python test_cases/run_pilot_closeout.py --seconds 180 -- -m pytest -q -rs --timeout=60 -o faulthandler_timeout=45 backend/tests/security/test_auth_hardening.py backend/tests/test_phishing_security_acceptance.py backend/tests/test_phishing_investigation_agent_api.py backend/tests/test_dashboard_metrics.py backend/tests/test_four_module_pdf_content.py
+# 31 passed, 4 warnings, exit 0; runner 13.06s
+
+node --test frontend/tests/phishing-case-queue-rendered.test.cjs frontend/tests/phishing-email-import-rendered.test.cjs frontend/tests/credential-login-investigation-rendered.test.cjs frontend/tests/ransomware-investigation-rendered.test.cjs frontend/tests/malware-investigation-rendered.test.cjs frontend/tests/phishing-investigation-agent-ui.test.cjs frontend/tests/dashboard-metrics.test.cjs frontend/tests/pilot-log-labels.test.cjs
+# 20 passed, exit 0; 4.68s
+
+npm run lint
+# exit 0; no findings
+npm run build
+# exit 0; existing chunk-size warning only; 7.92s
+```
+
+Scoped files are the three label components, the dashboard test, the assistant
+no-mutation assertion, and the synthetic rendered label test. Malware rules,
+thresholds, detector behavior, persistence, and response gates were unchanged.
+No generated PDFs, runtime data, secrets, Docker operations, model downloads,
+or service restarts were performed. This remains a local pilot, not a production
+readiness claim.

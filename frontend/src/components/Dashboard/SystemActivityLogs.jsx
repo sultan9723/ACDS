@@ -371,7 +371,10 @@ const SystemActivityLogs = () => {
 
                   {isResolvedEvent(eventType) && (
                     <div className="text-xs text-slate-400">
-                      <span>Threat resolved automatically</span>
+                      <span>Resolution recorded; enforcement is not implied</span>
+                      <span className="text-slate-500 block mt-1">
+                        Execution mode: {log.execution_mode || log.details?.execution_mode || "not recorded"}
+                      </span>
                       <span className="text-slate-500 block mt-1 uppercase">
                         Module: {log.module || log.details?.module || "phishing"}
                       </span>

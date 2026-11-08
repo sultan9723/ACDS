@@ -27,6 +27,7 @@ def test_assistant_route_requires_authentication():
 def test_assistant_route_returns_explicit_provider_unavailable(monkeypatch, tmp_path):
     store = PhishingInvestigationStore(str(tmp_path / "cases.json"), persistence_mode="local")
     store.save_new(_case())
+    before = store.get("case-api-agent")
     monkeypatch.setattr(threats, "get_phishing_investigation_agent", lambda: PhishingInvestigationAgent(store=store, provider=LocalInferenceProvider()))
     app.dependency_overrides[threats.get_current_user] = lambda: ACTOR
     try:
@@ -34,5 +35,6 @@ def test_assistant_route_returns_explicit_provider_unavailable(monkeypatch, tmp_
         assert response.status_code == 200, response.text
         assert response.json()["run"]["status"] == "failed"
         assert response.json()["run"]["failure_code"] == "provider_unavailable"
+        assert store.get("case-api-agent") == before
     finally:
         app.dependency_overrides.clear()
