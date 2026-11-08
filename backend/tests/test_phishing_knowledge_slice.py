@@ -66,7 +66,7 @@ def test_scripted_approved_lookup_persists_separate_citation_without_case_mutati
     reference = f"runbook:{RUNBOOK_ID}:v{approved['version']}"
     provider = FakeProvider([
         {"type": "tool_call", "tool": "lookup_phishing_runbook", "arguments": {}},
-        {"type": "terminal", "status": "completed", "summary": "Use approved guidance while reviewing evidence.", "findings": [{"text": "Follow the approved synthetic runbook", "guidance_ref": reference}], "evidence_refs": [], "guidance_refs": [reference], "uncertainties": []},
+        {"type": "terminal", "status": "completed", "summary": "Use approved guidance while reviewing evidence.", "findings": [{"text": "Follow the approved synthetic runbook", "guidance_ref": reference, "guidance_step_id": "review"}], "evidence_refs": [], "guidance_refs": [reference], "uncertainties": []},
     ])
     before = copy.deepcopy(store.get("case-knowledge-1"))
     agent = PhishingInvestigationAgent(store=store, provider=provider, knowledge_service=knowledge)
