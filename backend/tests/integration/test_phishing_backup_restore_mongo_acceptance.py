@@ -67,7 +67,13 @@ def _seed_source(client, database: str, reports_dir: Path, *, active_agent: bool
         "status": "response_approved",
         "analyst_notes": [{"note": "synthetic note"}],
         "decision_history": [{"decision_id": "decision-backup", "decision": "true_positive", "actor": {"user_id": "analyst-backup"}}],
-        "response": {"status": "approved", "approval": {"approved": True, "actor": {"user_id": "analyst-backup"}}, "history": []},
+        "response": {
+            "status": "approved",
+            "proposal_version": 1,
+            "proposed_actions": ["simulated_email_quarantine"],
+            "approval": {"approved": True, "actor": {"user_id": "analyst-backup"}},
+            "history": [],
+        },
         "report_id": report_id,
         "created_at": "2026-01-01T00:00:00+00:00",
         "updated_at": "2026-01-01T00:00:01+00:00",
@@ -170,6 +176,11 @@ def test_cli_quiesced_backup_validate_restore(isolated_mongo, tmp_path):
     assert "consistency=quiesced_logical_snapshot" in backup.stdout
     assert "password" not in (backup.stdout + backup.stderr).lower()
 
+    repeated = subprocess.run([sys.executable, script, "backup", "--output", str(backup_dir), "--reports-dir", str(source_reports), "--quiesce-timeout", "5"], cwd=Path(__file__).parents[2].parent, env=env, capture_output=True, text=True, timeout=30)
+    assert repeated.returncode == 2
+    assert "backup_command_failed=UnsafeBackupTarget" in repeated.stderr
+    assert "password" not in (repeated.stdout + repeated.stderr).lower()
+
     validate = subprocess.run([sys.executable, script, "validate", "--backup-dir", str(backup_dir)], cwd=Path(__file__).parents[2].parent, env=env, capture_output=True, text=True, timeout=30)
     assert validate.returncode == 0, validate.stderr
     assert "valid_backup=true" in validate.stdout
@@ -177,6 +188,40 @@ def test_cli_quiesced_backup_validate_restore(isolated_mongo, tmp_path):
     restore = subprocess.run([sys.executable, script, "restore", "--backup-dir", str(backup_dir), "--database", target_db, "--reports-dir", str(restored_reports)], cwd=Path(__file__).parents[2].parent, env=env, capture_output=True, text=True, timeout=30)
     assert restore.returncode == 0, restore.stderr
     assert "restore_complete=true" in restore.stdout
+
+    restored_env = env | {"DB_NAME": target_db}
+    approval_safety = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+from services.phishing_investigation_service import PhishingInvestigationService, PhishingInvestigationStore
+service = PhishingInvestigationService(store=PhishingInvestigationStore(persistence_mode='mongo'))
+actor = {'id': 'restored-admin', 'email': 'restored-admin@example.test', 'role': 'admin'}
+case_id = 'case-backup-synthetic'
+try:
+    service.execute_response(case_id, actor)
+except ValueError:
+    pass
+else:
+    raise AssertionError('historical approval authorized execution after restore')
+case = service.get(case_id)
+approved = service.approve_response(case_id, True, actor, 'fresh post-restore approval', case['response'].get('proposal_version', 1))
+completed = service.execute_response(case_id, actor)
+assert approved['status'] == 'response_approved'
+assert completed['response']['execution']['execution_mode'] == 'simulated'
+assert completed['response']['execution']['real_enforcement'] is False
+print('restore_reapproval_safety=passed')
+""",
+        ],
+        cwd=Path(__file__).parents[2].parent,
+        env=restored_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert approval_safety.returncode == 0, approval_safety.stderr
+    assert approval_safety.stdout.strip() == "restore_reapproval_safety=passed"
 
 
 def test_quiescence_gate_blocks_new_work(isolated_mongo):

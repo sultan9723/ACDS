@@ -8,13 +8,17 @@ services:
     volumes:
       - ${ACDS_DATA_DIR:-./data}:/app/data
       - ${ACDS_REPORTS_DIR:-./data/demo-reports}:/reports
+      - ${ACDS_BACKUP_DIR:-./backups}:/backups
     ports:
       - "${ACDS_BACKEND_PORT:-8000}:8000"
     environment:
-      - MONGO_URI=mongodb://${MONGO_INITDB_ROOT_USERNAME:?Mongo username must be set}:${MONGO_INITDB_ROOT_PASSWORD:?Mongo password must be set}@mongo:27017/acds?authSource=admin
-      - DB_NAME=acds
+      - MONGO_URI=mongodb://${MONGO_INITDB_ROOT_USERNAME:?Mongo username must be set}:${MONGO_INITDB_ROOT_PASSWORD:?Mongo password must be set}@mongo:27017/${DB_NAME:-acds}?authSource=admin
+      - DB_NAME=${DB_NAME:-acds}
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:?JWT_SECRET_KEY must be set}
       - INCIDENT_REPORTS_DIR=/reports
+      - BOOTSTRAP_ADMIN_ENABLED=${BOOTSTRAP_ADMIN_ENABLED:-false}
+      - BOOTSTRAP_ADMIN_EMAIL=${BOOTSTRAP_ADMIN_EMAIL:-}
+      - BOOTSTRAP_ADMIN_PASSWORD=${BOOTSTRAP_ADMIN_PASSWORD:-}
       - AUTO_QUARANTINE_ENABLED=${AUTO_QUARANTINE_ENABLED:-false}
       - AUTO_BLOCK_SENDER_ENABLED=${AUTO_BLOCK_SENDER_ENABLED:-false}
       - AUTO_NOTIFY_ADMIN_ENABLED=${AUTO_NOTIFY_ADMIN_ENABLED:-false}
@@ -52,7 +56,7 @@ services:
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?Mongo username must be set}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?Mongo password must be set}
-      MONGO_INITDB_DATABASE: acds
+      MONGO_INITDB_DATABASE: ${DB_NAME:-acds}
     volumes:
       - mongodata:/data/db
       - ./data/mongo-init:/docker-entrypoint-initdb.d

@@ -122,6 +122,7 @@ def main(argv: list[str] | None = None) -> int:
             client.close()
     except (BackupError, OSError, ValueError) as exc:
         print(f"backup_command_failed={type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
     except Exception as exc:
         # Do not echo driver errors: connection diagnostics can contain URI
         # details. The type is enough to identify an operational failure.
