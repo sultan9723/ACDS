@@ -1,5 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import EmailList from "../components/Phishing/EmailList";
+import PhishingInvestigationPanel from "../components/Phishing/PhishingInvestigationPanel";
+import PhishingCaseQueue from "../components/Phishing/PhishingCaseQueue";
+import EmailBatchImportPanel from "../components/Phishing/EmailBatchImportPanel";
+import PhishingGuidedDemoPanel from "../components/Phishing/PhishingGuidedDemoPanel";
 import IncidentDetails from "../components/Dashboard/IncidentDetails";
 import {
   fetchIncidentDetails,
@@ -119,6 +124,8 @@ const buildFallbackIncident = (email) => ({
 });
 
 const PhishingModule = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const selectedCaseId = searchParams.get("case") || "";
   const [sampleCount, setSampleCount] = useState(5);
   const [running, setRunning] = useState(false);
   const [loadingEmails, setLoadingEmails] = useState(true);
@@ -137,8 +144,19 @@ const PhishingModule = () => {
   const [workflowStatus, setWorkflowStatus] = useState(null);
   const [workflowEvents, setWorkflowEvents] = useState([]);
   const [workflowRunId, setWorkflowRunId] = useState(null);
+  const [demoCaseRefresh, setDemoCaseRefresh] = useState(0);
   const pollTimerRef = useRef(null);
   const pollActiveRef = useRef(true);
+
+  const selectInvestigationCase = useCallback((caseId) => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      next.set("case", caseId);
+      return next;
+    });
+  }, [setSearchParams]);
+
+  const refreshDemoCase = useCallback(() => setDemoCaseRefresh((value) => value + 1), []);
 
   const loadEmails = useCallback(async ({ silent = false } = {}) => {
     if (silent) {
@@ -573,6 +591,31 @@ const PhishingModule = () => {
           </details>
         </section>
       )}
+
+      <PhishingGuidedDemoPanel onCaseSelected={selectInvestigationCase} onCaseRefresh={refreshDemoCase} />
+
+      <EmailBatchImportPanel onCaseSelected={(caseId) => {
+        const next = new URLSearchParams(searchParams);
+        next.set("case", caseId);
+        setSearchParams(next);
+      }} />
+
+      <PhishingCaseQueue
+        searchParams={searchParams}
+        onSearchParamsChange={setSearchParams}
+        onSelect={(caseId) => {
+          const next = new URLSearchParams(searchParams);
+          next.set("case", caseId);
+          setSearchParams(next);
+        }}
+        selectedCaseId={selectedCaseId}
+      />
+
+      <PhishingInvestigationPanel caseId={selectedCaseId} refreshKey={demoCaseRefresh} onCaseSelected={(caseId) => {
+        const next = new URLSearchParams(searchParams);
+        next.set("case", caseId);
+        setSearchParams(next);
+      }} />
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
         <div className="lg:col-span-2 min-w-0">

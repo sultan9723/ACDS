@@ -7,12 +7,20 @@ sample through the full phishing pipeline and persists operational artifacts.
 """
 
 import inspect
+import copy
 import uuid
 import logging
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional
+
+try:
+    from pymongo import ReturnDocument
+    from pymongo.errors import DuplicateKeyError
+except ImportError:  # pragma: no cover - declared backend dependency
+    ReturnDocument = None
+    DuplicateKeyError = type("DuplicateKeyError", (Exception,), {})
 
 try:
     from agents.orchestrator_agent import get_orchestrator_agent
@@ -47,6 +55,34 @@ except ImportError:
 
 
 logger = logging.getLogger(__name__)
+
+try:
+    from services.phishing_investigation_service import actor_record, get_phishing_investigation_service, json_safe
+except ImportError:
+    from backend.services.phishing_investigation_service import actor_record, get_phishing_investigation_service, json_safe
+
+GUIDED_DEMO_COLLECTION = "phishing_demo_runs"
+GUIDED_DEMO_SCHEMA_VERSION = "1.0"
+GUIDED_DEMO_FIXTURE_VERSION = "1.0"
+GUIDED_DEMO_ACTIVE_STATUSES = {"queued", "feeding_events", "awaiting_decision", "awaiting_approval", "simulated_response", "reporting", "stopping"}
+GUIDED_DEMO_TERMINAL_STATUSES = {"completed", "failed", "stopped", "interrupted", "timed_out", "rejected"}
+GUIDED_DEMO_STALE_SECONDS = 30
+GUIDED_DEMO_FIXTURES = [
+    {
+        "fixture_id": "SYN-ACCOUNT-LEG-001",
+        "event_time": "2026-11-09T12:00:00+00:00",
+        "sender": "account-notice@acme.test",
+        "subject": "Synthetic account activity summary",
+        "content": "Your synthetic account activity summary is available in the internal portal. Open the portal using your usual bookmark or contact the help desk if anything looks unfamiliar.",
+    },
+    {
+        "fixture_id": "SYN-ACCOUNT-PHI-001",
+        "event_time": "2026-11-09T12:01:00+00:00",
+        "sender": "security@account-check.test",
+        "subject": "Your account will be suspended",
+        "content": "We detected unusual activity. Verify your identity immediately at https://account-check.test/secure or your account will be suspended. Enter your password to restore access.",
+    },
+]
 
 
 class PhishingTestRunBusyError(RuntimeError):
@@ -1105,7 +1141,367 @@ class PhishingTestRunService:
         return message[:500]
 
 
+class PhishingGuidedDemoRunStore:
+    """Persist only guided-demo coordination; cases remain in the shared store."""
+
+    def __init__(self, case_store):
+        self.case_store = case_store
+
+    @staticmethod
+    def _actor_id(actor: Dict[str, Any]) -> str:
+        return str(actor.get("id") or actor.get("user_id") or "unknown")
+
+    def _collection(self):
+        return self.case_store._require_collection(GUIDED_DEMO_COLLECTION)
+
+    def _local_runs(self, data: Dict[str, Any]) -> List[Dict[str, Any]]:
+        return data.setdefault("guided_demo_runs", [])
+
+    def _ensure_indexes(self, collection) -> None:
+        collection.create_index("run_id", unique=True, name="phishing_demo_run_id")
+        collection.create_index([("actor_id", 1), ("request_key", 1)], unique=True, name="phishing_demo_actor_request")
+        collection.create_index("active_slot", unique=True, sparse=True, name="phishing_demo_active_slot")
+        collection.create_index([("updated_at", -1)], name="phishing_demo_updated_at")
+
+    def find_by_request(self, actor: Dict[str, Any], request_key: str) -> Optional[Dict[str, Any]]:
+        actor_id = self._actor_id(actor)
+        if self.case_store.is_durable:
+            found = self._collection().find_one({"actor_id": actor_id, "request_key": request_key})
+            return json_safe(found) if found else None
+        with self.case_store._lock:
+            return next((copy.deepcopy(item) for item in self._local_runs(self.case_store._read_local()) if item.get("actor_id") == actor_id and item.get("request_key") == request_key), None)
+
+    def get(self, run_id: str) -> Optional[Dict[str, Any]]:
+        if self.case_store.is_durable:
+            found = self._collection().find_one({"run_id": run_id})
+            return json_safe(found) if found else None
+        with self.case_store._lock:
+            return next((copy.deepcopy(item) for item in self._local_runs(self.case_store._read_local()) if item.get("run_id") == run_id), None)
+
+    def current(self, actor: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        actor_id = self._actor_id(actor)
+        if self.case_store.is_durable:
+            found = self._collection().find_one({"actor_id": actor_id}, sort=[("updated_at", -1)])
+            return json_safe(found) if found else None
+        with self.case_store._lock:
+            rows = [copy.deepcopy(item) for item in self._local_runs(self.case_store._read_local()) if item.get("actor_id") == actor_id]
+            return sorted(rows, key=lambda item: str(item.get("updated_at") or ""), reverse=True)[0] if rows else None
+
+    def active(self) -> Optional[Dict[str, Any]]:
+        if self.case_store.is_durable:
+            found = self._collection().find_one({"active_slot": "single-org-phishing-guided-demo"})
+            return json_safe(found) if found else None
+        with self.case_store._lock:
+            return next((copy.deepcopy(item) for item in self._local_runs(self.case_store._read_local()) if item.get("active_slot")), None)
+
+    def save(self, document: Dict[str, Any]) -> tuple[Dict[str, Any], bool]:
+        with self.case_store._lock:
+            existing = self.find_by_request({"id": document["actor_id"]}, document["request_key"])
+            if existing:
+                return existing, True
+            if self.case_store.is_durable:
+                collection = self._collection()
+                self.case_store._assert_writes_allowed(collection)
+                try:
+                    self._ensure_indexes(collection)
+                    collection.insert_one(copy.deepcopy(document))
+                except DuplicateKeyError:
+                    existing = self.find_by_request({"id": document["actor_id"]}, document["request_key"])
+                    if existing:
+                        return existing, True
+                    raise PhishingTestRunBusyError("A guided phishing demo is already active")
+                except PhishingTestRunBusyError:
+                    raise
+                except Exception as exc:
+                    raise RuntimeError("Durable guided demo write failed") from exc
+            else:
+                data = self.case_store._read_local()
+                runs = self._local_runs(data)
+                if any(item.get("active_slot") for item in runs):
+                    raise PhishingTestRunBusyError("A guided phishing demo is already active")
+                runs.append(copy.deepcopy(document))
+                self.case_store._write_local(data)
+            return copy.deepcopy(document), False
+
+    def update(self, run_id: str, worker_id: str, updates: Dict[str, Any], *, terminal: bool = False) -> Dict[str, Any]:
+        updates = copy.deepcopy(updates)
+        updates["updated_at"] = datetime.now(timezone.utc).isoformat()
+        updates["heartbeat_at"] = updates["updated_at"]
+        with self.case_store._lock:
+            if self.case_store.is_durable:
+                collection = self._collection()
+                self.case_store._assert_writes_allowed(collection)
+                operation: Dict[str, Any] = {"$set": updates, "$inc": {"version": 1}}
+                if terminal:
+                    operation["$unset"] = {"active_slot": ""}
+                ownership_filter = {"run_id": run_id, "worker_id": worker_id, "status": {"$in": sorted(GUIDED_DEMO_ACTIVE_STATUSES)}}
+                if not terminal:
+                    ownership_filter["cancel_requested"] = {"$ne": True}
+                found = collection.find_one_and_update(
+                    ownership_filter,
+                    operation,
+                    return_document=ReturnDocument.AFTER,
+                )
+                if not found:
+                    raise RuntimeError("Guided demo worker lost ownership")
+                return json_safe(found)
+            data = self.case_store._read_local()
+            target = next((item for item in self._local_runs(data) if item.get("run_id") == run_id), None)
+            if not target or target.get("worker_id") != worker_id or target.get("status") not in GUIDED_DEMO_ACTIVE_STATUSES or (not terminal and target.get("cancel_requested")):
+                raise RuntimeError("Guided demo worker lost ownership")
+            target.update(updates)
+            target["version"] = int(target.get("version", 0)) + 1
+            if terminal:
+                target.pop("active_slot", None)
+            self.case_store._write_local(data)
+            return copy.deepcopy(target)
+
+    def request_stop(self, run_id: str, actor: Dict[str, Any]) -> Dict[str, Any]:
+        actor_id = self._actor_id(actor)
+        run = self.get(run_id)
+        if not run:
+            raise KeyError(run_id)
+        if run.get("actor_id") != actor_id and str(actor.get("role")) != "admin":
+            raise PermissionError("Guided demo run is owned by another actor")
+        if run.get("status") in GUIDED_DEMO_TERMINAL_STATUSES:
+            return run
+        updates = {"cancel_requested": True, "status": "stopping", "updated_at": datetime.now(timezone.utc).isoformat()}
+        if self.case_store.is_durable:
+            collection = self._collection()
+            self.case_store._assert_writes_allowed(collection)
+            collection.update_one({"run_id": run_id}, {"$set": updates})
+        else:
+            with self.case_store._lock:
+                data = self.case_store._read_local()
+                target = next(item for item in self._local_runs(data) if item.get("run_id") == run_id)
+                target.update(updates)
+                self.case_store._write_local(data)
+        return self.get(run_id)
+
+
+class PhishingGuidedDemoService:
+    """Bounded one-click coordinator over existing phishing workflow services."""
+
+    def __init__(self, investigation_service=None, *, pace_seconds: float = 0.75, poll_seconds: float = 0.5, human_timeout_seconds: float = 600.0):
+        if investigation_service is None:
+            investigation_service = get_phishing_investigation_service()
+        self.investigations = investigation_service
+        self.store = PhishingGuidedDemoRunStore(investigation_service.store)
+        self.pace_seconds = max(0.0, min(float(pace_seconds), 5.0))
+        self.poll_seconds = max(0.05, min(float(poll_seconds), 2.0))
+        self.human_timeout_seconds = max(1.0, min(float(human_timeout_seconds), 900.0))
+        self._threads: Dict[str, threading.Thread] = {}
+
+    @staticmethod
+    def _authorized(actor: Dict[str, Any]) -> None:
+        if str(actor.get("role", "user")) not in {"admin", "analyst"}:
+            raise PermissionError("Analyst or admin role required for guided demo")
+
+    @staticmethod
+    def _public(run: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if not run:
+            return None
+        allowed = {"schema_version", "run_id", "status", "terminal", "current_stage", "fixture_version", "events", "case_id", "case_status", "import_ids", "report_id", "cancel_requested", "started_at", "updated_at", "finished_at", "required_action", "failure_code", "failure_detail_safe", "assistant_mode", "real_enforcement", "version"}
+        return {key: copy.deepcopy(value) for key, value in run.items() if key in allowed}
+
+    def start(self, request_key: str, actor: Dict[str, Any]) -> tuple[Dict[str, Any], bool]:
+        self._authorized(actor)
+        if not request_key or len(request_key) > 200:
+            raise ValueError("request_key is required and bounded")
+        self._reconcile_stale(self.store.active())
+        now = datetime.now(timezone.utc).isoformat()
+        run_id = f"PHD-{uuid.uuid4().hex[:12].upper()}"
+        worker_id = f"worker_{uuid.uuid4().hex}"
+        document = {
+            "schema_version": GUIDED_DEMO_SCHEMA_VERSION,
+            "run_id": run_id,
+            "actor_id": str(actor.get("id") or actor.get("user_id")),
+            "actor": actor_record(actor),
+            "request_key": request_key,
+            "active_slot": "single-org-phishing-guided-demo",
+            "worker_id": worker_id,
+            "version": 0,
+            "status": "queued",
+            "terminal": False,
+            "current_stage": "queued",
+            "fixture_version": GUIDED_DEMO_FIXTURE_VERSION,
+            "events": [],
+            "case_id": None,
+            "case_status": None,
+            "import_ids": [],
+            "report_id": None,
+            "cancel_requested": False,
+            "required_action": None,
+            "failure_code": None,
+            "failure_detail_safe": None,
+            "assistant_mode": "disabled",
+            "real_enforcement": False,
+            "started_at": now,
+            "updated_at": now,
+            "heartbeat_at": now,
+            "finished_at": None,
+        }
+        saved, idempotent = self.store.save(document)
+        if not idempotent:
+            thread = threading.Thread(target=self._run, args=(run_id, worker_id, actor), daemon=True, name=f"phishing-guided-{run_id}")
+            self._threads[run_id] = thread
+            thread.start()
+        return self._public(saved), idempotent
+
+    def get(self, run_id: str, actor: Dict[str, Any]) -> Dict[str, Any]:
+        run = self.store.get(run_id)
+        if not run:
+            raise KeyError(run_id)
+        actor_id = str(actor.get("id") or actor.get("user_id"))
+        if run.get("actor_id") != actor_id and str(actor.get("role")) != "admin":
+            raise PermissionError("Guided demo run is owned by another actor")
+        return self._public(self._reconcile_stale(run))
+
+    def current(self, actor: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        self._authorized(actor)
+        return self._public(self._reconcile_stale(self.store.current(actor)))
+
+    def stop(self, run_id: str, actor: Dict[str, Any]) -> Dict[str, Any]:
+        self._authorized(actor)
+        return self._public(self.store.request_stop(run_id, actor))
+
+    def _event(self, run_id: str, worker_id: str, stage: str, event_status: str, summary: str, **updates) -> Dict[str, Any]:
+        current = self.store.get(run_id) or {}
+        events = list(current.get("events") or [])
+        events.append({"event_id": f"PHDE-{uuid.uuid4().hex[:12].upper()}", "sequence": len(events) + 1, "stage": stage, "status": event_status, "summary": summary[:300], "timestamp": datetime.now(timezone.utc).isoformat()})
+        updates.update({"events": events[-100:], "current_stage": stage})
+        return self.store.update(run_id, worker_id, updates)
+
+    def _reconcile_stale(self, run: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if not run or run.get("status") not in GUIDED_DEMO_ACTIVE_STATUSES:
+            return run
+        thread = self._threads.get(str(run.get("run_id")))
+        if thread and thread.is_alive():
+            return run
+        try:
+            heartbeat = datetime.fromisoformat(str(run.get("heartbeat_at") or run.get("updated_at")).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            heartbeat = datetime.now(timezone.utc) - timedelta(seconds=GUIDED_DEMO_STALE_SECONDS + 1)
+        if datetime.now(timezone.utc) - heartbeat <= timedelta(seconds=GUIDED_DEMO_STALE_SECONDS):
+            return run
+        return self._terminal(
+            str(run["run_id"]),
+            str(run["worker_id"]),
+            "interrupted",
+            "interrupted",
+            "The demo worker stopped before completion; persisted artifacts were preserved",
+            failure_code="worker_interrupted",
+            failure_detail_safe="Start a new demo run when ready.",
+        )
+
+    def _terminal(self, run_id: str, worker_id: str, status: str, stage: str, summary: str, *, failure_code: Optional[str] = None, failure_detail_safe: Optional[str] = None, **updates) -> Dict[str, Any]:
+        current = self.store.get(run_id) or {}
+        events = list(current.get("events") or [])
+        events.append({"event_id": f"PHDE-{uuid.uuid4().hex[:12].upper()}", "sequence": len(events) + 1, "stage": stage, "status": status, "summary": summary[:300], "timestamp": datetime.now(timezone.utc).isoformat()})
+        updates.update({"events": events[-100:], "status": status, "terminal": True, "current_stage": stage, "required_action": None, "failure_code": failure_code, "failure_detail_safe": failure_detail_safe, "finished_at": datetime.now(timezone.utc).isoformat()})
+        return self.store.update(run_id, worker_id, updates, terminal=True)
+
+    def _cancelled(self, run_id: str) -> bool:
+        return bool((self.store.get(run_id) or {}).get("cancel_requested"))
+
+    def _sleep_bounded(self, run_id: str, seconds: float) -> bool:
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if self._cancelled(run_id):
+                return False
+            time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+        return True
+
+    def _run(self, run_id: str, worker_id: str, actor: Dict[str, Any]) -> None:
+        try:
+            self._event(run_id, worker_id, "queued", "completed", "Guided demo worker started", status="feeding_events")
+            case_id = None
+            import_ids = []
+            for index, fixture in enumerate(GUIDED_DEMO_FIXTURES, start=1):
+                if self._cancelled(run_id):
+                    self._terminal(run_id, worker_id, "stopped", "stopped", "Demo stopped; persisted artifacts were preserved")
+                    return
+                import_id = f"demo-{run_id.lower()}-{index}"
+                self._event(run_id, worker_id, "import", "started", f"Importing synthetic event {index} of {len(GUIDED_DEMO_FIXTURES)}", status="feeding_events")
+                payload = {
+                    "schema_version": "1.0",
+                    "import_id": import_id,
+                    "source": "acds-synthetic-demo",
+                    "data_scope": "demo",
+                    "provenance": {"kind": "one_click_demo", "demo_run_id": run_id, "fixture_id": fixture["fixture_id"], "fixture_version": GUIDED_DEMO_FIXTURE_VERSION, "synthetic": "true"},
+                    "records": [{"source_record_id": fixture["fixture_id"], "event_id": fixture["fixture_id"], "event_time": fixture["event_time"], "sender": fixture["sender"], "subject": fixture["subject"], "content": fixture["content"], "metadata": {"synthetic": "true"}}],
+                }
+                imported, _ = self.investigations.import_batch(payload, actor)
+                record = (imported.get("records") or [{}])[0]
+                import_ids.append(import_id)
+                if record.get("outcome") == "failed" or not record.get("case_id"):
+                    raise RuntimeError("Synthetic demo import did not produce a completed investigation")
+                candidate = self.investigations.get(record["case_id"])
+                if candidate and (candidate.get("detection") or {}).get("is_phishing"):
+                    case_id = candidate["case_id"]
+                self._event(run_id, worker_id, "import", "completed", f"Synthetic event {index} persisted", import_ids=import_ids)
+                if index < len(GUIDED_DEMO_FIXTURES) and not self._sleep_bounded(run_id, self.pace_seconds):
+                    self._terminal(run_id, worker_id, "stopped", "stopped", "Demo stopped; persisted artifacts were preserved", import_ids=import_ids)
+                    return
+            if not case_id:
+                self._terminal(run_id, worker_id, "failed", "detection", "Suspicious fixture was not detected; no safe result was invented", failure_code="fixture_not_detected", import_ids=import_ids)
+                return
+            case = self.investigations.get(case_id)
+            self._event(run_id, worker_id, "case_persisted", "completed", "Suspicious investigation persisted", case_id=case_id, case_status=case.get("status"), import_ids=import_ids, status="awaiting_decision", required_action="record_true_positive_decision")
+            wait_started = time.monotonic()
+            while True:
+                if self._cancelled(run_id):
+                    self._terminal(run_id, worker_id, "stopped", "stopped", "Demo stopped before simulated response", case_id=case_id)
+                    return
+                if time.monotonic() - wait_started > self.human_timeout_seconds:
+                    self._terminal(run_id, worker_id, "timed_out", "analyst_decision", "Timed out waiting for analyst decision", failure_code="human_action_timeout", case_id=case_id)
+                    return
+                case = self.investigations.get(case_id)
+                if case.get("status") == "response_pending":
+                    self._event(run_id, worker_id, "analyst_decision", "completed", "True-positive decision recorded; response proposal is ready", case_status=case.get("status"), status="awaiting_approval", required_action="approve_simulated_response")
+                    break
+                if case.get("status") in {"closed", "response_rejected", "detection_failed"}:
+                    self._terminal(run_id, worker_id, "rejected", "analyst_decision", "Demo ended without an approved response", case_id=case_id, case_status=case.get("status"))
+                    return
+                self._event(run_id, worker_id, "analyst_decision", "waiting", "Waiting for a true-positive analyst decision", case_id=case_id, case_status=case.get("status"), status="awaiting_decision", required_action="record_true_positive_decision")
+                time.sleep(self.poll_seconds)
+            while True:
+                if self._cancelled(run_id):
+                    self._terminal(run_id, worker_id, "stopped", "stopped", "Demo stopped before simulated execution", case_id=case_id)
+                    return
+                if time.monotonic() - wait_started > self.human_timeout_seconds:
+                    self._terminal(run_id, worker_id, "timed_out", "approval", "Timed out waiting for response approval", failure_code="human_action_timeout", case_id=case_id)
+                    return
+                case = self.investigations.get(case_id)
+                if case.get("status") in {"response_approved", "response_completed"}:
+                    self._event(run_id, worker_id, "approval", "completed", "Exact simulated response proposal approved", case_status=case.get("status"), status="simulated_response", required_action=None)
+                    break
+                if case.get("status") in {"response_rejected", "closed"}:
+                    self._terminal(run_id, worker_id, "rejected", "approval", "Response proposal was rejected; no action executed", case_id=case_id, case_status=case.get("status"))
+                    return
+                self._event(run_id, worker_id, "approval", "waiting", "Waiting for explicit human approval", case_id=case_id, case_status=case.get("status"), status="awaiting_approval", required_action="approve_simulated_response")
+                time.sleep(self.poll_seconds)
+            if self._cancelled(run_id):
+                self._terminal(run_id, worker_id, "stopped", "stopped", "Demo stopped before simulated execution", case_id=case_id)
+                return
+            completed = case if case.get("status") == "response_completed" else self.investigations.execute_response(case_id, actor)
+            self._event(run_id, worker_id, "simulated_response", "completed", "Approval-gated simulated response completed; no enforcement ran", case_status=completed.get("status"), status="reporting")
+            reported = self.investigations.generate_report(case_id, actor)
+            report_id = (reported.get("report") or {}).get("report_id") or reported.get("report_id")
+            if not report_id:
+                raise RuntimeError("Matching PDF was not generated")
+            self._terminal(run_id, worker_id, "completed", "report", "Matching PDF generated for the persisted investigation", case_id=case_id, case_status=reported.get("status"), report_id=report_id)
+        except Exception as exc:
+            try:
+                self._terminal(run_id, worker_id, "failed", "failure", "Guided demo failed; persisted artifacts were preserved", failure_code=exc.__class__.__name__, failure_detail_safe="The current stage could not be completed. Review server diagnostics and retry.")
+            except Exception:
+                logger.exception("Unable to persist guided demo failure", extra={"run_id": run_id})
+        finally:
+            self._threads.pop(run_id, None)
+
+
 _service_instance: Optional[PhishingTestRunService] = None
+_guided_demo_service_instance: Optional[PhishingGuidedDemoService] = None
 
 
 def get_phishing_test_run_service() -> PhishingTestRunService:
@@ -1113,3 +1509,10 @@ def get_phishing_test_run_service() -> PhishingTestRunService:
     if _service_instance is None:
         _service_instance = PhishingTestRunService()
     return _service_instance
+
+
+def get_phishing_guided_demo_service() -> PhishingGuidedDemoService:
+    global _guided_demo_service_instance
+    if _guided_demo_service_instance is None:
+        _guided_demo_service_instance = PhishingGuidedDemoService()
+    return _guided_demo_service_instance

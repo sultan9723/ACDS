@@ -376,11 +376,14 @@ class PhishingInvestigationStore:
         created_to: Optional[datetime] = None,
         sort_by: str = "updated_at",
         sort_order: str = "desc",
+        include_demo: bool = False,
     ) -> Dict[str, Any]:
         sort_field = QUEUE_SORT_FIELDS[sort_by]
         if self.is_durable:
             collection = self._require_collection(COLLECTION)
             query: Dict[str, Any] = {}
+            if not include_demo:
+                query["data_scope"] = {"$ne": "demo"}
             if statuses:
                 query["status"] = {"$in": sorted(statuses)}
             if severity:
@@ -419,6 +422,8 @@ class PhishingInvestigationStore:
             filtered = []
             mine_ids = {str(mine.get("id")), str(mine.get("email"))} if mine else set()
             for case in cases:
+                if not include_demo and case.get("data_scope") == "demo":
+                    continue
                 detection = case.get("detection") or {}
                 owner = case.get("owner") or {}
                 if statuses and case.get("status") not in statuses:
@@ -457,7 +462,7 @@ class PhishingInvestigationStore:
         # Provenance includes the submitting actor, which must not make a
         # retry of the same event key conflict.  Identity is recorded on the
         # case/audit trail; payload equivalence is based on the event fields.
-        comparable = ("event_kind", "event_id", "event_time", "source", "source_namespace", "source_record_id", "email_id", "sender", "recipient", "subject", "content", "host_id", "process_id", "process_name", "user", "command", "behavior", "observed_evidence", "account", "source_ip", "login_outcome", "sample_id", "filename", "file_hash", "file_size", "file_type", "metadata", "analysis_type")
+        comparable = ("event_kind", "event_id", "event_time", "source", "source_namespace", "source_record_id", "email_id", "sender", "recipient", "subject", "content", "host_id", "process_id", "process_name", "user", "command", "behavior", "observed_evidence", "account", "source_ip", "login_outcome", "sample_id", "filename", "file_hash", "file_size", "file_type", "metadata", "analysis_type", "data_scope")
         return all(existing_event.get(key) == incoming.get(key) for key in comparable)
 
     def save_new(self, case: Dict[str, Any]) -> Dict[str, Any]:
@@ -694,6 +699,7 @@ class PhishingInvestigationService:
             "source_namespace": payload.get("source_namespace"),
             "source_record_id": payload.get("source_record_id"),
             "source_event_id": payload.get("source_event_id") or payload.get("event_id"),
+            "data_scope": payload.get("data_scope") or "operator",
         }
         with self.store._lock:
             existing = self.store.find_by_event(event["event_id"])
@@ -706,6 +712,7 @@ class PhishingInvestigationService:
                 "schema_version": SCHEMA_VERSION,
                 "case_id": f"case_{uuid.uuid4().hex}",
                 "correlation_id": f"corr_{uuid.uuid4().hex}",
+                "data_scope": event["data_scope"],
                 "event": event,
                 "owner": actor_record(actor),
                 "assignment_version": 0,
@@ -1319,6 +1326,7 @@ class PhishingInvestigationService:
                 "recipient": input_record.get("recipient"),
                 "subject": input_record.get("subject"),
                 "content": input_record.get("content"),
+                "data_scope": current.get("data_scope") or "operator",
             }
             if current.get("event_kind") == "credential_login":
                 event_payload.update({
@@ -1478,7 +1486,7 @@ class PhishingInvestigationService:
         source = payload.get("source")
         if not import_id or not source or not records:
             raise ValueError("import_id, source, and at least one record are required")
-        canonical = {"schema_version": payload.get("schema_version"), "import_id": import_id, "source": source, "event_kind": event_kind, "provenance": payload.get("provenance") or {}, "records": records}
+        canonical = {"schema_version": payload.get("schema_version"), "import_id": import_id, "source": source, "event_kind": event_kind, "data_scope": payload.get("data_scope") or "operator", "provenance": payload.get("provenance") or {}, "records": records}
         request_hash = hashlib.sha256(json.dumps(canonical, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
         existing_import = self.store.find_import(import_id)
         if existing_import:
@@ -1493,7 +1501,7 @@ class PhishingInvestigationService:
             event_id = f"evt_{hashlib.sha256(f'{namespace}|{source_event_id}'.encode('utf-8')).hexdigest()[:24]}"
             internal_records.append({"source_record_id": source_record_id, "source_event_id": source_event_id, "source_namespace": namespace, "event_id": event_id, "input": copy.deepcopy(record), "state": "pending", "lease_id": None, "lease_at": None})
         submitted_at = utc_now()
-        import_document = {"schema_version": payload.get("schema_version") or SCHEMA_VERSION, "import_id": import_id, "source": source, "event_kind": event_kind, "provenance": payload.get("provenance") or {}, "request_hash": request_hash, "status": "processing", "submitted_by": actor_record(actor), "submitted_at": submitted_at, "updated_at": submitted_at, "records": internal_records, "summary": {"total": len(records), "completed": 0, "duplicate": 0, "conflict": 0, "failed": 0}, "audit_events": [{"audit_id": f"audit_{uuid.uuid4().hex}", "event_type": "import_submitted", "import_id": import_id, "actor": actor_record(actor), "timestamp": submitted_at, "outcome": "accepted", "details": {"source": source, "record_count": len(records), "event_kind": event_kind}}]}
+        import_document = {"schema_version": payload.get("schema_version") or SCHEMA_VERSION, "import_id": import_id, "source": source, "event_kind": event_kind, "data_scope": payload.get("data_scope") or "operator", "provenance": payload.get("provenance") or {}, "request_hash": request_hash, "status": "processing", "submitted_by": actor_record(actor), "submitted_at": submitted_at, "updated_at": submitted_at, "records": internal_records, "summary": {"total": len(records), "completed": 0, "duplicate": 0, "conflict": 0, "failed": 0}, "audit_events": [{"audit_id": f"audit_{uuid.uuid4().hex}", "event_type": "import_submitted", "import_id": import_id, "actor": actor_record(actor), "timestamp": submitted_at, "outcome": "accepted", "details": {"source": source, "record_count": len(records), "event_kind": event_kind}}]}
         reserved = self.store.save_import(import_document)
         if reserved.get("submitted_at") != submitted_at:
             if reserved.get("request_hash") != request_hash:

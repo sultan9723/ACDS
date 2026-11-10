@@ -509,6 +509,42 @@ export const submitPhishingInvestigation = async (payload) => {
   }
 };
 
+export const startPhishingGuidedDemo = async (requestKey) => {
+  try {
+    const response = await api.post("/threats/phishing/demo-runs", { request_key: requestKey });
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Guided demo could not start" };
+  }
+};
+
+export const fetchCurrentPhishingGuidedDemo = async () => {
+  try {
+    const response = await api.get("/threats/phishing/demo-runs/current");
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Guided demo status unavailable" };
+  }
+};
+
+export const fetchPhishingGuidedDemo = async (runId) => {
+  try {
+    const response = await api.get(`/threats/phishing/demo-runs/${encodeURIComponent(runId)}`);
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Guided demo status unavailable" };
+  }
+};
+
+export const stopPhishingGuidedDemo = async (runId) => {
+  try {
+    const response = await api.post(`/threats/phishing/demo-runs/${encodeURIComponent(runId)}/stop`);
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Guided demo could not stop" };
+  }
+};
+
 export const fetchPhishingInvestigation = async (caseId) => {
   try {
     const response = await api.get(`/threats/investigations/${caseId}`);

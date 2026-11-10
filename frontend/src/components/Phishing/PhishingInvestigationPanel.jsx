@@ -15,7 +15,7 @@ import {
 
 const errorText = (error, fallback) => error?.detail || error?.message || fallback;
 
-const PhishingInvestigationPanel = ({ caseId = "", onCaseSelected = () => {}, initialCaseData = null, caseType = "phishing", showSubmission = true }) => {
+const PhishingInvestigationPanel = ({ caseId = "", onCaseSelected = () => {}, initialCaseData = null, caseType = "phishing", showSubmission = true, refreshKey = 0 }) => {
   const [form, setForm] = useState({ source: "analyst_api", sender: "", subject: "", content: "" });
   const [caseData, setCaseData] = useState(initialCaseData);
   const [notes, setNotes] = useState("");
@@ -38,7 +38,7 @@ const PhishingInvestigationPanel = ({ caseId = "", onCaseSelected = () => {}, in
         setAssigneeId(response.case?.owner?.email || "");
       })
       .catch((loadError) => setError(errorText(loadError, "Investigation detail unavailable")));
-  }, [caseId, initialCaseData]);
+  }, [caseId, initialCaseData, refreshKey]);
 
   const submit = async (event) => {
     event.preventDefault();
@@ -229,8 +229,8 @@ const PhishingInvestigationPanel = ({ caseId = "", onCaseSelected = () => {}, in
           )}
           {caseData.status === "response_pending" && (
             <div className="flex flex-wrap gap-2 lg:col-span-2">
-              <button type="button" disabled={loading} onClick={() => updateCase((id) => approvePhishingResponse(id, true, notes))} className="rounded border border-cyan-500/30 px-3 py-2 text-xs text-cyan-100 disabled:opacity-50">Approve simulated response</button>
-              <button type="button" disabled={loading} onClick={() => updateCase((id) => approvePhishingResponse(id, false, notes))} className="rounded border border-slate-700 px-3 py-2 text-xs text-slate-300 disabled:opacity-50">Reject response</button>
+              <button type="button" disabled={loading} onClick={() => updateCase((id) => approvePhishingResponse(id, true, notes, response.proposal_version))} className="rounded border border-cyan-500/30 px-3 py-2 text-xs text-cyan-100 disabled:opacity-50">Approve simulated response</button>
+              <button type="button" disabled={loading} onClick={() => updateCase((id) => approvePhishingResponse(id, false, notes, response.proposal_version))} className="rounded border border-slate-700 px-3 py-2 text-xs text-slate-300 disabled:opacity-50">Reject response</button>
             </div>
           )}
           {caseData.status === "response_approved" && (

@@ -141,6 +141,11 @@ class InvestigationAgentStartRequest(BaseModel):
     request_key: Optional[str] = Field(None, min_length=1, max_length=200)
 
 
+class PhishingGuidedDemoStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_key: str = Field(..., min_length=1, max_length=200)
+
+
 class PhishingRunbookVersionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -160,6 +165,7 @@ try:
     from services.phishing_lifecycle import build_phishing_lifecycle_trace
     from services.phishing_test_run_service import (
         PhishingTestRunBusyError,
+        get_phishing_guided_demo_service,
         get_phishing_test_run_service,
     )
     from services.phishing_repository import get_phishing_repository
@@ -174,6 +180,7 @@ except ImportError:
         from backend.services.phishing_lifecycle import build_phishing_lifecycle_trace
         from backend.services.phishing_test_run_service import (
             PhishingTestRunBusyError,
+            get_phishing_guided_demo_service,
             get_phishing_test_run_service,
         )
         from backend.services.phishing_repository import get_phishing_repository
@@ -190,6 +197,7 @@ except ImportError:
             pass
 
         get_phishing_test_run_service = None
+        get_phishing_guided_demo_service = None
         get_phishing_repository = None
         get_phishing_review_service = None
 
@@ -670,6 +678,65 @@ async def import_phishing_investigations(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail="Email import failed") from exc
+
+
+def _guided_demo_service_or_503():
+    if not get_phishing_guided_demo_service:
+        raise HTTPException(status_code=503, detail="Guided phishing demo is unavailable")
+    return get_phishing_guided_demo_service()
+
+
+@router.post("/phishing/demo-runs")
+async def start_phishing_guided_demo(
+    request: PhishingGuidedDemoStartRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Start one idempotent synthetic demo through the canonical import path."""
+    try:
+        run, idempotent = _guided_demo_service_or_503().start(request.request_key, current_user)
+        return {"success": True, "run": run, "idempotent": idempotent}
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except PhishingTestRunBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/phishing/demo-runs/current")
+async def get_current_phishing_guided_demo(current_user: dict = Depends(get_current_user)):
+    try:
+        return {"success": True, "run": _guided_demo_service_or_503().current(current_user)}
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/phishing/demo-runs/{run_id}")
+async def get_phishing_guided_demo(run_id: str, current_user: dict = Depends(get_current_user)):
+    try:
+        return {"success": True, "run": _guided_demo_service_or_503().get(run_id, current_user)}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Guided demo run not found") from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/phishing/demo-runs/{run_id}/stop")
+async def stop_phishing_guided_demo(run_id: str, current_user: dict = Depends(get_current_user)):
+    try:
+        return {"success": True, "run": _guided_demo_service_or_503().stop(run_id, current_user)}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Guided demo run not found") from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 @router.get("/investigations/import/{import_id}")
 async def get_phishing_import(import_id: str, current_user: dict = Depends(get_current_user)):

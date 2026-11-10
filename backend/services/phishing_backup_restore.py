@@ -41,6 +41,7 @@ COLLECTIONS = {
     "imports": "phishing_investigation_imports",
     "audit": "phishing_investigation_audit",
     "agent_runs": "phishing_investigation_agent_runs",
+    "demo_runs": "phishing_demo_runs",
     "knowledge_runbooks": "phishing_knowledge_runbooks",
     "reports": "incident_reports",
     "credential_events": "credential_login_events",
@@ -68,7 +69,8 @@ def _active_work(database) -> Dict[str, int]:
     """Return work that must drain before the backup lock is acquired."""
     imports = database[COLLECTIONS["imports"]].count_documents({"records": {"$elemMatch": {"state": "processing"}}})
     agent_runs = database[COLLECTIONS["agent_runs"]].count_documents({"active": True})
-    return {"imports": imports, "agent_runs": agent_runs}
+    demo_runs = database[COLLECTIONS["demo_runs"]].count_documents({"active_slot": {"$exists": True}})
+    return {"imports": imports, "agent_runs": agent_runs, "demo_runs": demo_runs}
 
 
 def assert_writes_allowed(collection) -> None:
@@ -182,6 +184,7 @@ def _document_key(document: Dict[str, Any], collection: str) -> Optional[str]:
         COLLECTIONS["investigations"]: "case_id",
         COLLECTIONS["imports"]: "import_id",
         COLLECTIONS["agent_runs"]: "run_id",
+        COLLECTIONS["demo_runs"]: "run_id",
         COLLECTIONS["knowledge_runbooks"]: "runbook_id",
         COLLECTIONS["reports"]: "report_id",
         COLLECTIONS["audit"]: "audit_id",
@@ -340,6 +343,21 @@ def _prepare_restored_document(label: str, document: Dict[str, Any]) -> Dict[str
                 "status": "abandoned_after_restore",
                 "terminal_reason": "restored_backup_worker_not_resumed",
                 "failure_code": "RESTORED_WORKER_NOT_RESUMED",
+                "updated_at": _utc_now(),
+            }
+        )
+    if label == "demo_runs" and restored.get("active_slot"):
+        restored.pop("active_slot", None)
+        restored.update(
+            {
+                "status": "interrupted",
+                "terminal": True,
+                "cancel_requested": True,
+                "current_stage": "interrupted",
+                "required_action": None,
+                "failure_code": "RESTORED_WORKER_NOT_RESUMED",
+                "failure_detail_safe": "Restored demo workers are not resumed.",
+                "finished_at": _utc_now(),
                 "updated_at": _utc_now(),
             }
         )
