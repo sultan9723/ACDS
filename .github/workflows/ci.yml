@@ -1,48 +1,55 @@
-name: CI Pipeline Safe Mode
+name: CI
 
 on:
   push:
-    branches: [develop]
+    branches: [main, develop]
   pull_request:
-    branches: [develop]
+    branches: [main, develop]
+
+permissions:
+  contents: read
 
 jobs:
-  build-and-test:
+  backend:
+    name: Backend tests
     runs-on: ubuntu-latest
-
+    env:
+      # Throwaway value for tests only; real secrets come from the deployment environment.
+      JWT_SECRET_KEY: ci-only-test-secret-not-used-anywhere-0123456789
+      ACDS_ENV: test
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Python
-        uses: actions/setup-python@v4
+      - uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
-          cache: "pip"
+          python-version: "3.11"
+          cache: pip
 
-      - name: Install Dependencies
+      - name: Install dependencies
         run: |
-          echo "Upgrading pip and installing dependencies..."
           python -m pip install --upgrade pip
-          if [ -f requirements.txt ]; then
-            pip install -r requirements.txt
-          else
-            echo "No requirements.txt found, skipping..."
-          fi
-          pip install black flake8 pytest || true
+          pip install -r requirements.txt pytest-timeout
 
-      - name: Run Linting (Black + Flake8)
-        continue-on-error: true
-        run: |
-          echo "Running Black and Flake8 linters..."
-          black --check . || echo "Black check failed, continuing..."
-          flake8 . || echo "Flake8 linting failed, continuing..."
+      - name: Lint (syntax errors and undefined names)
+        run: flake8 backend ml_training --count --select=E9,F63,F7,F821,F822,F823 --show-source --statistics
 
-      - name: Run Tests (Safe Mode)
-        continue-on-error: true
-        run: |
-          echo "Running tests (pytest)..."
-          pytest -q || echo "Tests failed or skipped; continuing safely..."
+      - name: Run tests
+        run: python -m pytest backend/tests -q --timeout=120
 
-      - name: CI Completed
-        run: echo " CI pipeline completed successfully (Safe Mode)."
+  frontend:
+    name: Frontend build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+      - run: npm run build
