@@ -1,200 +1,205 @@
+# ACDS — AI-Driven Autonomous Cyber Defense System
 
-# Autonomous Cyber Defense System (ACDS-FYP)
+[![CI](https://github.com/sultan9723/ACDS/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/sultan9723/ACDS/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![FastAPI](https://img.shields.io/badge/backend-FastAPI-009688)
+![React](https://img.shields.io/badge/frontend-React%20%2B%20Vite-61DAFB)
+![License](https://img.shields.io/badge/license-see%20LICENSE-lightgrey)
 
-![CI](https://github.com/sultan9723/ACDS-FYP/actions/workflows/ci.yml/badge.svg?branch=develop)
+ACDS is a security operations platform for banks and financial services. It detects **phishing, ransomware, malware and credential-stuffing** attacks, takes an automated response (SOAR-style), writes an incident report, and puts the incident in front of an analyst whose verdict is captured for retraining.
 
-## 1. Project Title and Introduction
+It began as my BS Information Technology final-year project (NUML Islamabad, December 2025) and has since been hardened toward a deployable product.
 
-The Autonomous Cyber Defense System (ACDS-FYP) is an autonomous cybersecurity platform that integrates backend orchestration, machine learning, and automated agents to detect and respond to simulated attacks in real time. It demonstrates how intelligent automation can enhance security operations and reduce response times in modern threat environments.
+![ACDS security operations dashboard](docs/screenshots/dashboard.png)
 
-## 2. Problem Statement
+---
 
-Traditional Security Operation Centers (SOCs) face major challenges in handling the increasing volume and complexity of cyberattacks. Manual analysis and response are time-consuming, prone to human error, and often lead to delayed mitigation. The reliance on human analysts for repetitive monitoring tasks reduces efficiency and increases operational costs. The need for an intelligent, autonomous system that can automatically detect, analyze, and respond to security threats has become essential. The Autonomous Cyber Defense System (ACDS) addresses this gap by integrating artificial intelligence, machine learning, and SOAR principles to create an automated, self-learning defense platform.
+## MVP status
 
-## 3. Objectives
+_Last updated: December 2026_
 
-- Automate detection and response to simulated cyberattacks using AI and ML.
-- Implement SOAR (Security Orchestration, Automation, and Response) workflows for event-driven actions.
-- Provide real-time threat analysis and scoring via machine learning models.
-- Visualize detections, alerts, and system health through an interactive dashboard.
-- Ensure compliance with industry security frameworks and best practices.
-- Enable modular agent collaboration for scalable and extensible defense.
+**Overall: working MVP.** The full detect → respond → report → analyst-review loop runs end to end for all four threat types. Phishing is the most complete module. The other three run on their rule-based layers by default because their trained model files are not yet shipped in the repo.
 
-## 4. Project Hierarchy
+| Area | What it does | Status |
+|---|---|---|
+| **Phishing detection** | TF-IDF + Logistic Regression model scores emails; extracts URLs and indicators; analyst review queue | ✅ Working (ML model shipped) |
+| **Ransomware detection** | 3 layers: command-behaviour analysis, PE-header analysis of executables, mass-encryption detection | 🟡 Working on rules + heuristics. Trained model not shipped yet. |
+| **Malware detection** | Static executable analysis (hashes, entropy, imports, YARA) and behavioural scoring | 🟡 Working on heuristics. Trained model not shipped yet. |
+| **Credential-stuffing detection** | Behavioural signals per IP and username: failure rates, username spread, velocity, user-agent and country variation | 🟡 Working on rules. ML model is experimental (see note below). |
+| **Automated response (SOAR)** | Rule-mapped actions: quarantine/isolate file, isolate host, block sender, reset credentials, alert SOC, notify user/admin | ✅ Working (rule-based) |
+| **Incident reports** | Per-incident PDF reports with indicators, timeline and actions taken ([sample](docs/sample-reports/credential-stuffing-report-sample.pdf)) | ✅ Working (templated, not LLM-generated) |
+| **Analyst feedback** | True/false-positive verdicts stored and exported as a retraining dataset | 🟡 Captured and exported; retraining is run manually |
+| **Dashboard** | React SOC console: live threat feed, per-module views, reports, logs | ✅ Working |
+| **Auth and security** | JWT with roles, enforced strong secrets, login rate limiting and lockout, configurable CORS | ✅ Working |
+| **Persistence** | MongoDB, with a bounded local fallback so the app still runs if the database is down | ✅ Working |
+| **CI** | GitHub Actions: lint, 79 backend tests, frontend production build | ✅ Enforced on `main` and `develop` |
+| **Live deployment** | Public hosted demo | ⏳ Not yet deployed |
+| **LLM agent layer** | Tool-using investigation agent with guardrails and an evaluation set | ⏳ Planned ([roadmap](docs/roadmap/01-agentic-architecture.md)) |
 
+### Model results
+
+**Phishing (shipped model, v2.0.0).** Trained on the public [`zefang-liu/phishing-email-dataset`](https://huggingface.co/datasets/zefang-liu/phishing-email-dataset): 14,920 training and 3,730 held-out test emails, 5,000 TF-IDF features (1–2 word n-grams).
+
+| Accuracy | Precision | Recall | F1 | ROC-AUC | 5-fold CV accuracy |
+|---|---|---|---|---|---|
+| 95.9% | 93.0% | 96.8% | 94.9% | 0.993 | 96.6% ± 0.3% |
+
+On the test set: 1,419 true positives, 2,158 true negatives, 106 false positives, 47 false negatives. Like any model trained on a single public dataset, it should be checked on emails from other sources before anyone relies on it.
+
+**Credential stuffing (experimental).** The training script ([`ml_training/train_credential_stuffing.py`](ml_training/train_credential_stuffing.py)) labels each event using the same rule thresholds that produce its input features. So the near-100% scores in `reports/credential_stuffing_model_metrics.json` mean the model has learned the rules. They do not measure detection of real attacks. The detector therefore runs on rules by default. Labelled attack data is the next step for this module.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Sources
+        E[Email samples]
+        C[Endpoint commands<br/>and executables]
+        L[Login events]
+    end
+
+    subgraph Backend["FastAPI backend"]
+        API[REST API<br/>JWT and roles]
+        subgraph Detect["Detection agents"]
+            P[Phishing<br/>TF-IDF + LR]
+            R[Ransomware<br/>3 layers]
+            M[Malware<br/>static + behavioural]
+            CS[Credential stuffing<br/>behavioural rules]
+        end
+        O[Orchestrator agents]
+        RESP[Response agent<br/>SOAR rules]
+        REP[Report agent<br/>PDF]
+        FB[Feedback service]
+    end
+
+    DB[(MongoDB)]
+    UI[React SOC dashboard]
+    A((Analyst))
+
+    E --> API
+    C --> API
+    L --> API
+    API --> P
+    API --> R
+    API --> M
+    API --> CS
+    P --> O
+    R --> O
+    M --> O
+    CS --> O
+    O --> RESP
+    O --> REP
+    RESP --> DB
+    REP --> DB
+    DB --> UI
+    UI --> A
+    A -->|verdict| FB
+    FB -->|retraining data| DB
 ```
-ACDS-FYP/
-├── backend/
-│   └── agents/
-├── models/
-├── tests/
-├── docs/
-├── .github/
-│   └── workflows/
-├── requirements.txt
-├── docker-compose.yml
-└── README.md
-```
 
-## 5. System Architecture
+Each threat type has its own detection, explanation, response and report agents, coordinated by an orchestrator. More detail:
 
-```
-Attacker Node
-	│
-	▼
-Victim System
-	│
-	▼
-Backend (FastAPI + ML)
-	│
-	▼
-Agents (Detection → Response → Intel → Alert)
-	│
-	▼
-Dashboard (Streamlit)
-	│
-	▼
-MongoDB
-```
+- [Agent architecture](docs/AGENT_ARCHITECTURE.md)
+- [Ransomware three-layer design](docs/RANSOMWARE_DETECTION_ARCHITECTURE.md)
+- [SOAR response rules](docs/SOAR_RULES.md)
+- [System design](docs/SYSTEM_DESIGN.md)
+- [Auth hardening baseline](docs/production-hardening/auth-hardening-baseline.md)
 
-**Flow Explanation:**
-An attack is triggered by the Attacker Node and targets the Victim System. Logs and telemetry are captured and sent to the Backend, where machine learning models analyze the data. Automated agents respond to threats based on SOAR rules. The Dashboard visualizes detections and responses, while all events and alerts are stored in MongoDB.
+![Ransomware three-layer scanner](docs/screenshots/ransomware-scanner.png)
 
-## 6. Core Components
+---
 
-- **Backend:** Orchestrates event ingestion, ML inference, agent workflows, and SOAR rule execution.
-- **ML Engine:** Provides real-time threat scoring and detection using trained models.
-- **Agents:** Modular components for detection, response, enrichment, and alerting.
-- **SOAR Layer:** Automates security workflows and response actions.
-- **Database:** MongoDB for storing events, alerts, and system state.
-- **Dashboard:** Streamlit UI for monitoring, analytics, and analyst feedback.
-- **Simulation Nodes:** Attacker and Victim systems for generating and capturing realistic events.
+## Tech stack
 
-## 7. MVP (50%) Progress
+| Layer | Tools |
+|---|---|
+| Backend | Python, FastAPI, Pydantic, APScheduler, structlog |
+| ML | scikit-learn, pandas, NumPy, NLTK, Hugging Face `datasets` |
+| Data | MongoDB (pymongo / motor) |
+| Frontend | React 18, Vite, Tailwind CSS, Recharts |
+| Reports | ReportLab (PDF) |
+| Security | JWT (PyJWT), bcrypt (passlib), login rate limiting |
+| DevOps | Docker, Docker Compose, GitHub Actions |
 
-| Feature                | Status      |
-|------------------------|------------|
-| Backend Orchestration  | Complete   |
-| ML Integration         | Complete   |
-| CI/CD Automation       | Complete   |
-| Documentation          | Complete   |
-| Dashboard UI           | In Progress|
-| Agent Collaboration    | In Progress|
+---
 
-*This is the first deliverable milestone (MVP 50%).*
+## Quickstart
 
-## 8. Tech Stack
-
-| Technology     | Purpose                        |
-|----------------|-------------------------------|
-| Python 3.10    | Core language                 |
-| FastAPI        | Backend API                   |
-| Streamlit      | Dashboard UI                  |
-| MongoDB        | Database                      |
-| scikit-learn   | Machine Learning              |
-| APScheduler    | Task Scheduling               |
-| Docker         | Containerization              |
-| GitHub Actions | CI/CD Automation              |
-
-## 9. Dataset Overview
-
-| Dataset                | Description                        | Source/Size      |
-|------------------------|------------------------------------|------------------|
-| Phishing URLs          | Malicious and benign URLs           | Public (Kaggle)  |
-| Ransomware Commands    | Command patterns for ransomware     | Synthetic/Public |
-| Credential Stuffing    | Login attempts (normal/malicious)   | Synthetic        |
-| Normal Traffic         | Baseline user/system activity       | Internal         |
-
-## 10. CI/CD Integration
-
-GitHub Actions is configured to automatically lint, test, and validate the codebase on every push to the `develop` branch. This ensures code quality, prevents regressions, and enforces safe-mode operation before merging.
-
-## 11. Compliance and Security
-
-ACDS aligns with:
-- **NIST Cybersecurity Framework:** Covers Identify, Protect, Detect, Respond, Recover.
-- **PCI DSS:** Implements secure data handling, access control, and audit trails.
-- **ALCOA+:** Ensures data is Attributable, Legible, Contemporaneous, Original, Accurate, and complete.
-
-## 12. SOC Analyst Evolution
-
-| Traditional SOC Responsibilities         | ACDS Automated SOC Responsibilities         |
-|------------------------------------------|---------------------------------------------|
-| Manual alert triage                      | Automated detection and triage              |
-| Manual incident response                 | Automated response and containment          |
-| Repetitive monitoring                    | Analyst oversight and policy tuning         |
-| Delayed mitigation                       | Real-time, rule-driven mitigation           |
-| Manual reporting and compliance          | Automated logging and compliance reporting  |
-
-## 13. Installation and Setup
+### Option A — Docker (backend + MongoDB)
 
 ```bash
-# 1. Clone the repository
-git clone https://github.com/sultan9723/ACDS-FYP.git
-cd ACDS-FYP
+git clone https://github.com/sultan9723/ACDS.git
+cd ACDS
+cp .env.example .env    # set JWT_SECRET_KEY to a random value of 32+ characters
+docker compose up --build
+```
 
-# 2. Create and activate a virtual environment
-python -m venv .venv
-source .venv/bin/activate   # On Windows: .\.venv\Scripts\activate
+This starts the API on port 8000 together with MongoDB. To run the dashboard, start the frontend as shown in Option B.
 
-# 3. Install dependencies
+### Option B — run locally
+
+Needs Python 3.10+ and Node 20+. MongoDB is optional: without it, the backend runs in a degraded local mode.
+
+```bash
+# Backend
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+cp backend/.env.example backend/.env    # set JWT_SECRET_KEY (32+ random characters)
+cd backend && uvicorn main:app --reload --port 8000
 
-# 4. Run the backend server
-python backend/main.py
-
-# 5. Run the dashboard (in a new terminal)
-streamlit run frontend/dashboard/streamlit_dashboard.py
+# Frontend (second terminal)
+cd frontend && npm install && npm run dev
 ```
 
-## 14. Testing
+The API runs at `http://localhost:8000` (interactive docs at `/docs`) and the dashboard at `http://localhost:5173`.
 
-Run all tests with:
+To log in on a fresh database, enable the one-time bootstrap admin in `backend/.env`: set `BOOTSTRAP_ADMIN_ENABLED=true` and fill in `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD`. Turn it off again once the first admin exists.
+
+### Running the tests
 
 ```bash
-pytest
+export JWT_SECRET_KEY=any-local-test-secret-at-least-32-chars
+python -m pytest backend/tests -q
 ```
 
-All tests are integrated with CI/CD and run automatically on every push.
+`test_cases/` holds end-to-end API checks, one file per use case. They run against a live server (`ACDS_API_BASE_URL`, default `http://127.0.0.1:8000/api/v1`) and are not part of CI.
 
-## 15. Future Enhancements
+---
 
-- Reinforcement learning agents for adaptive defense
-- Explainable AI for transparent decision-making
-- Integration with external threat intelligence feeds
-- Cloud-native deployment (AWS, Docker Swarm, Kubernetes)
-- Advanced agent collaboration and voting mechanisms
+## Repository layout
 
-## 16. Team Roles
+```
+backend/        FastAPI app: api/routes, agents, ml, services, database, config, tests
+frontend/       React + Vite SOC dashboard
+ml_training/    Training notebooks and scripts (phishing, ransomware, malware, credential stuffing)
+docs/           Architecture, SOAR rules, roadmap, screenshots, sample reports
+specs/          Feature specifications per module
+test_cases/     Live-API use-case tests
+lab/            Attacker / victim simulation environment notes
+data/, models/  Runtime data and model locations (large artifacts are not committed)
+```
 
-| Name            | Role                                   | Responsibilities                        |
-|-----------------|----------------------------------------|-----------------------------------------|
-| Sultan Qaiser   |  / System Architect      | Backend, CI/CD, SOAR                    |
-| Teammate 2      | Machine Learning Engineer              | Datasets, model training, integration   |
-| Teammate 3      | Frontend Developer                     | Dashboard UI, visualization             |
+---
 
-## 17. Contribution Guide
+## Roadmap
 
-- Fork the repository
-- Create a feature branch
-- Commit your changes
-- Open a pull request for review
+The full plan is in [`docs/roadmap/`](docs/roadmap/README.md). In priority order:
 
-## 18. License
+1. **Deploy a public demo** using the existing demo mode.
+2. **Ship the ransomware and malware model files**, with versioning recorded on every prediction.
+3. **Credential stuffing:** train on independently labelled attack data instead of rule-derived labels.
+4. **LLM investigation agent** for phishing: tool use, an approval tier before destructive actions, and an adversarial evaluation set.
+5. **Audit trail and rollback** for every automated response action.
+6. **Control mapping** of ACDS against SAMA CSF / ISO 27001 Annex A.
 
-This project is licensed under the MIT License.
+---
 
-## 19. CI Status
+## Author
 
-![CI](https://github.com/sultan9723/ACDS-FYP/actions/workflows/ci.yml/badge.svg?branch=develop)
+**Sultan Qaiser**: [GitHub](https://github.com/sultan9723) · [LinkedIn](https://www.linkedin.com/in/sultan-qaiser-4780281b7)
 
-## 20. Contact
+Thanks to the contributors who worked on hardening the phishing module, data layer and reliability.
 
-- Sultan Qaiser  
-- Email: sultanquaiser@gmail.com  
-- GitHub: [sultan9723](https://github.com/sultan9723)
-
-## 21. Summary
-
-ACDS-FYP demonstrates how artificial intelligence and automation can transform Security Operation Centers from manual, reactive environments into intelligent, self-learning defense systems capable of real-time detection and response.
-
+See [LICENSE](LICENSE) for licence terms.
