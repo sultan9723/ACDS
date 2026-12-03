@@ -228,3 +228,28 @@ run_quickstart.py
 data/credential_stuffing/*.csv
 data/credential_stuffing/*.zip
 models/credential_stuffing_model.joblib
+
+# ---- ACDS: keep generated / local-only files out of the repo ----
+# Dependencies & build output
+node_modules/
+frontend/dist/
+frontend/vite_*.txt
+
+# Generated reports (one curated sample lives in docs/sample-reports/)
+reports/**/*.pdf
+
+# Local caches and scratch
+.hf_cache/
+.tmp/
+.vscode/
+*.patch
+
+# AI-assistant / spec-kit workspace files
+.gemini/
+.specify/
+history/
+GEMINI.md
+
+# Shipped phishing model is required for the demo, keep it tracked
+!backend/ml/models/phishing_model.pkl
+!backend/ml/models/model_info.json
