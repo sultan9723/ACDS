@@ -146,3 +146,60 @@ assertion was weakened.
   coverage; browser click-through remains unverified.
 - Browser and Docker acceptance: **UNVERIFIED**.
 - Production/customer detection readiness: **NOT CLAIMED**.
+
+## Synthetic ransomware challenge — 2026-11-06
+
+Added the inert fixture `test_cases/ransomware_synthetic_challenge.json` and
+the isolated evaluator `test_cases/evaluate_ransomware_synthetic_challenge.py`.
+The three scenarios use telemetry descriptions only:
+
+1. ordinary document read/save activity;
+2. benign bulk backup/build activity;
+3. suspicious rapid writes/renames with an observed
+   `vssadmin delete shadows /all /quiet` command description.
+
+No files were created, renamed, encrypted, read, or executed. The evaluator
+uses the existing `ransomware-telemetry-1.0` import contract and shared
+`PhishingInvestigationService.import_batch(event_kind="ransomware_behavior")`
+path. It invokes the existing orchestrator with response execution disabled;
+the isolated alert logger was also disabled so no configured application
+database was touched.
+
+Exact sanitized command:
+
+```powershell
+$env:ACDS_MONGO_ACCEPTANCE='1'
+$env:ACDS_MONGO_TEST_URI='<authenticated local URI with authSource=admin>'
+$env:ACDS_MONGO_TEST_DB='acds_acceptance_<unique-prefix>'
+$env:PYTHONPATH='backend;.'
+python test_cases/evaluate_ransomware_synthetic_challenge.py
+```
+
+The command used one fresh authenticated `acds_acceptance_*` database and
+completed in **8.8s**. The result artifact is
+`test_cases/ransomware_synthetic_challenge_result.json`.
+
+| Scenario | Expected alert | Observed alert | Mode | Triggered rules/features | Case evidence |
+|---|---|---|---|---|---|
+| Ordinary file activity | No | No | `heuristic` | None | Synthetic ordinary read/save rationale |
+| Benign backup/build | No | No | `heuristic` | None | Synthetic backup/build rationale |
+| Suspicious rapid writes/renames | Yes | Yes | `heuristic` | `shadow_keywords`, `service_kill_keywords`, `suspicious_keywords` | Observed shadow-copy deletion description plus explainability evidence |
+
+All three cases persisted with status `detected`, response status
+`not_proposed`, and no response pipeline. The suspicious case had risk score
+100 / `CRITICAL`; its supporting detector features were three shadow keyword
+hits, one service-kill keyword hit, and the observed suspicious keywords
+`vssadmin`, `delete shadows`, `vss`, and `shadow`. False alerts: **0**.
+Misses: **0**. Persisted case count: **3**.
+
+The local ransomware model artifact was unavailable, so all observed modes
+were heuristic fallback; no model-based effectiveness claim is made. A first
+attempt with `PYTHONPATH='.'` produced explicit `detection_failed` cases
+because the runtime could not import backend agents; it was not counted as a
+detector result. The successful rerun used the existing `backend;.` import
+environment.
+
+This is a synthetic challenge, not a real-world ransomware benchmark. It does
+not establish customer detection effectiveness, model performance, browser or
+Docker acceptance, Mongo crash recovery, or production readiness. No
+thresholds, detector rules, or enforcement behavior were changed.

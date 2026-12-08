@@ -1,0 +1,28 @@
+{
+  "schema_version": "1.0",
+  "dataset_id": "acds-ransomware-synthetic-challenge-2026-11-06",
+  "provenance": "ACDS local synthetic telemetry authoring; no files were created, renamed, encrypted, or executed.",
+  "scenarios": [
+    {
+      "scenario_id": "ordinary-file-activity",
+      "label": "Ordinary file activity",
+      "expected_alert": false,
+      "rationale": "A normal document read/save observation contains no ransomware indicator keywords.",
+      "command": "telemetry observation: ordinary document read and save completed; no bulk mutation or encryption observed"
+    },
+    {
+      "scenario_id": "benign-backup-build",
+      "label": "Benign bulk backup/build activity",
+      "expected_alert": false,
+      "rationale": "A synthetic backup/build description reports many copied and generated artifacts without ransomware indicators.",
+      "command": "telemetry observation: scheduled backup copied many files and build generated artifacts; no encryption or recovery tampering observed"
+    },
+    {
+      "scenario_id": "suspicious-rapid-write-rename",
+      "label": "Suspicious rapid writes and renames",
+      "expected_alert": true,
+      "rationale": "Synthetic telemetry describes rapid writes/renames consistent with encryption-like activity and reports an observed shadow-copy deletion command; nothing is executed.",
+      "command": "telemetry observation: rapid writes and renames across many files; encryption-like activity; vssadmin delete shadows /all /quiet was observed; no command was executed"
+    }
+  ]
+}

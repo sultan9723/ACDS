@@ -39,32 +39,36 @@ def test_real_model_scan_review_pdf_and_local_reload(tmp_path, monkeypatch):
     monkeypatch.setattr(threats, "get_phishing_review_service", lambda: review_service)
     monkeypatch.setattr(reports, "get_incident_report_generator", lambda: generator)
 
-    client = TestClient(app)
-    response = client.post("/api/v1/threats/phishing/test-run", json={"count": 5, "seed": 7})
-    assert response.status_code == 200, response.text
-    result = response.json()
-    assert result["success"] is True, result
-    assert result["summary"]["failed"] == 0, result
-    assert len(result["results"]) == 5
-    assert all(item["pipeline_results"]["detection"]["model_used"] for item in result["results"])
-    assert all(item["lifecycle_trace"]["stages"][0]["metadata"]["method"] == "ml_model"
-               for item in result["results"])
-    incident = next(item for item in result["results"] if item["is_phishing"])
-    report_id = incident["report_id"]
-    assert report_id
-    pdf = client.get(f"/api/v1/reports/incidents/{report_id}/download")
-    assert pdf.status_code == 200
-    assert pdf.content.startswith(b"%PDF-")
-    review = client.post("/api/v1/threats/phishing/review", json={
-        "scan_id": incident["scan_id"], "verdict": "true_positive", "analyst": "Acceptance test"
-    })
-    assert review.status_code == 200, review.text
-    assert review.json()["success"] is True
+    app.dependency_overrides[threats.get_current_user] = lambda: {"id": "acceptance-admin", "email": "acceptance@example.test", "role": "admin"}
+    try:
+        client = TestClient(app)
+        response = client.post("/api/v1/threats/phishing/test-run", json={"count": 5, "seed": 7})
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["success"] is True, result
+        assert result["summary"]["failed"] == 0, result
+        assert len(result["results"]) == 5
+        assert all(item["pipeline_results"]["detection"]["model_used"] for item in result["results"])
+        assert all(item["lifecycle_trace"]["stages"][0]["metadata"]["method"] == "ml_model"
+                   for item in result["results"])
+        incident = next(item for item in result["results"] if item["is_phishing"])
+        report_id = incident["report_id"]
+        assert report_id
+        pdf = client.get(f"/api/v1/reports/incidents/{report_id}/download")
+        assert pdf.status_code == 200
+        assert pdf.content.startswith(b"%PDF-")
+        review = client.post("/api/v1/threats/phishing/review", json={
+            "scan_id": incident["scan_id"], "verdict": "true_positive", "analyst": "Acceptance test"
+        })
+        assert review.status_code == 200, review.text
+        assert review.json()["success"] is True
 
-    # Re-create storage objects to verify disk reload; this is not a Docker restart.
-    reloaded_store = PhishingLocalStore(str(store_path))
-    monkeypatch.setattr(phishing_repository, "get_phishing_local_store", lambda: reloaded_store)
-    reloaded_repository = phishing_repository.PhishingRepository()
-    assert reloaded_repository.get_scan(incident["scan_id"])["analyst_verdict"] == "true_positive"
-    reloaded_reports = IncidentReportGenerator(str(tmp_path / "reports"))
-    assert Path(reloaded_reports.get_report_filepath(report_id)).read_bytes().startswith(b"%PDF-")
+        # Re-create storage objects to verify disk reload; this is not a Docker restart.
+        reloaded_store = PhishingLocalStore(str(store_path))
+        monkeypatch.setattr(phishing_repository, "get_phishing_local_store", lambda: reloaded_store)
+        reloaded_repository = phishing_repository.PhishingRepository()
+        assert reloaded_repository.get_scan(incident["scan_id"])["analyst_verdict"] == "true_positive"
+        reloaded_reports = IncidentReportGenerator(str(tmp_path / "reports"))
+        assert Path(reloaded_reports.get_report_filepath(report_id)).read_bytes().startswith(b"%PDF-")
+    finally:
+        app.dependency_overrides.clear()

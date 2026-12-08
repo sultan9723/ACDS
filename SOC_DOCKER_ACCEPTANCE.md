@@ -173,3 +173,90 @@ targets; no automatic rollback or destructive cleanup is provided.
 This remains a scoped pilot installation procedure, not full disaster
 recovery. Legacy `malware_scans`, `ransomware_scans`, `threats`, and demo-run
 collections remain outside the shared phishing backup scope.
+## Docker preflight retry — 2026-11-06
+
+Disk preflight passed with **9.45 GiB** free, above the 5 GiB minimum.
+Current HEAD was `1bdfd5e147b7c677e990fa2936c001fb6a282f3e`; existing working
+tree changes were preserved.
+
+The first bounded Docker Engine check was:
+
+```powershell
+docker version --format '{{.Server.Version}}'
+```
+
+It produced no response after two 10-second polls and was stopped with exit
+code 1. Because the Engine was unresponsive, the builder check and backend
+build were not run, and no Compose project, container, volume, Mongo data,
+report directory, or existing `acds` service was changed.
+
+Docker installation acceptance remains **BLOCKED** at Engine availability.
+Startup, migrations, admin login, model inference, four-module imports,
+isolated restart persistence, and clean Compose installation are **UNVERIFIED**
+for this attempt. No browser or model evaluation status was changed.
+
+## Docker Engine probe — 2026-11-06
+
+A fresh single probe was run with a hard 10-second process deadline:
+
+```powershell
+docker version --format {{.Server.Version}}
+```
+
+Result: `DOCKER_PROBE_TIMEOUT` after approximately 10.4 seconds; the probe
+process was terminated. No server version was returned. Builder responsiveness,
+disk space, Compose startup, and all application checks were therefore not run.
+Docker acceptance is **BLOCKED**. The existing `acds` project, containers,
+volumes, databases, reports, and source were not changed.
+
+## Commit 9f84ea7 pilot-install rehearsal — 2026-11-06
+
+Requested candidate: `9f84ea76fb59b7f8e5851a0839766fd61c7f698a`.
+
+The required single Docker Engine probe was run with a hard 10-second
+deadline:
+
+```powershell
+docker version --format {{.Server.Version}}
+```
+
+Result: `DOCKER_PROBE_TIMEOUT`; no server version was returned. Acceptance
+is **BLOCKED** at Engine availability. Per the bounded-stop rule, builder
+responsiveness, free-space verification, clean-checkout rehearsal, Compose
+startup, migrations, login, model inference, four-module imports,
+restart persistence, and PDF persistence were not run. The current working
+tree and existing `acds` stack were not changed.
+
+## Read-only Engine diagnosis — 2026-11-06
+
+The active Docker configuration is:
+
+```text
+Docker Desktop: 4.76.0.228118
+currentContext: desktop-linux
+endpoint: npipe:////./pipe/dockerDesktopLinuxEngine
+named pipes: docker_engine=True, dockerBackendApiServer=True, dockerAPIProxyControl=True
+Docker Desktop processes: present/responding
+com.docker.service: Stopped (Manual)
+```
+
+Bounded `docker context show` and `docker context ls` calls both timed out.
+Bounded `wsl --status` and `wsl --list --verbose` exited without distro/status
+output. No restart or state change was attempted.
+
+The first concrete local errors were:
+
+```text
+2026-11-06T10:38:35Z  GET /containers/json: No response from server (Headers Timeout Error)
+2026-11-06T10:40:51Z  backend /time request timed out: Get "http://ipc/time": context deadline exceeded
+2026-11-06T05:07:49Z  WSL (136) ERROR: CheckConnection: getaddrinfo() failed: -5
+2026-11-06T11:27:49Z  GET /containers/.../json: No response from server (Headers Timeout Error)
+```
+
+These records support a wedged or unresponsive Docker Desktop Linux backend
+or its internal WSL/IPC path, rather than an ACDS project, volume, or
+application configuration error. The smallest recovery step supported by
+this evidence is for an operator to restart Docker Desktop only, wait for
+`dockerDesktopLinuxEngine` to respond, and rerun the bounded `docker version`
+probe. Restarting WSL, resetting Docker Desktop, pruning, or touching ACDS
+resources was not performed or recommended by this diagnosis.

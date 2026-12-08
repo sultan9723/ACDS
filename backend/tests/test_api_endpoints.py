@@ -6,10 +6,22 @@ Tests the new `/ransomware/detect-layers` and `/ransomware/monitor-encryption` e
 import requests
 import json
 import os
+import pytest
 from datetime import datetime, timezone
 
-# API Base URL
-BASE_URL = os.getenv("ACDS_API_BASE_URL", "http://localhost:8000/api/v1")
+# These are live-server integration checks, not in-process FastAPI tests. Keep
+# them out of the default local suite unless an operator explicitly supplies a
+# server URL; never wait forever on an unavailable dependency.
+BASE_URL = os.getenv("ACDS_API_BASE_URL")
+API_TOKEN = os.getenv("ACDS_API_TOKEN")
+if not BASE_URL or not API_TOKEN:
+    pytest.skip(
+        "test_api_endpoints requires ACDS_API_BASE_URL, ACDS_API_TOKEN, and a running FastAPI server",
+        allow_module_level=True,
+    )
+
+REQUEST_TIMEOUT_SECONDS = float(os.getenv("ACDS_API_TIMEOUT_SECONDS", "5"))
+AUTH_HEADERS = {"Authorization": f"Bearer {API_TOKEN}"}
 RANSOMWARE_API = f"{BASE_URL}/ransomware"
 
 
@@ -20,13 +32,14 @@ def test_layer_status():
     print('='*70)
     
     try:
-        response = requests.get(f"{RANSOMWARE_API}/layers/status")
+        response = requests.get(f"{RANSOMWARE_API}/layers/status", headers=AUTH_HEADERS, timeout=REQUEST_TIMEOUT_SECONDS)
         print(f'Status Code: {response.status_code}')
         print(json.dumps(response.json(), indent=2))
+        assert response.status_code == 200, response.text
         return response.json()
     except Exception as e:
         print(f'Error: {e}')
-        return None
+        pytest.fail(f"Live API request failed: {e}")
 
 
 def test_three_layer_detection_with_command():
@@ -45,19 +58,16 @@ def test_three_layer_detection_with_command():
     }
     
     try:
-        response = requests.post(f"{RANSOMWARE_API}/detect-layers", json=payload)
+        response = requests.post(f"{RANSOMWARE_API}/detect-layers", json=payload, headers=AUTH_HEADERS, timeout=REQUEST_TIMEOUT_SECONDS)
         print(f'Status Code: {response.status_code}')
         result = response.json()
         
-        if response.status_code == 200:
-            print(json.dumps(result, indent=2))
-            return result
-        else:
-            print(f'Error: {result}')
-            return None
+        assert response.status_code == 200, response.text
+        print(json.dumps(result, indent=2))
+        return result
     except Exception as e:
         print(f'Error: {e}')
-        return None
+        pytest.fail(f"Live API request failed: {e}")
 
 
 def test_three_layer_detection_with_encryption():
@@ -89,19 +99,16 @@ def test_three_layer_detection_with_encryption():
     }
     
     try:
-        response = requests.post(f"{RANSOMWARE_API}/detect-layers", json=payload)
+        response = requests.post(f"{RANSOMWARE_API}/detect-layers", json=payload, headers=AUTH_HEADERS, timeout=REQUEST_TIMEOUT_SECONDS)
         print(f'Status Code: {response.status_code}')
         result = response.json()
         
-        if response.status_code == 200:
-            print(json.dumps(result, indent=2))
-            return result
-        else:
-            print(f'Error: {result}')
-            return None
+        assert response.status_code == 200, response.text
+        print(json.dumps(result, indent=2))
+        return result
     except Exception as e:
         print(f'Error: {e}')
-        return None
+        pytest.fail(f"Live API request failed: {e}")
 
 
 def test_encryption_monitoring():
@@ -123,19 +130,16 @@ def test_encryption_monitoring():
     ]
     
     try:
-        response = requests.post(f"{RANSOMWARE_API}/monitor-encryption", json=file_activities)
+        response = requests.post(f"{RANSOMWARE_API}/monitor-encryption", json=file_activities, headers=AUTH_HEADERS, timeout=REQUEST_TIMEOUT_SECONDS)
         print(f'Status Code: {response.status_code}')
         result = response.json()
         
-        if response.status_code == 200:
-            print(json.dumps(result, indent=2))
-            return result
-        else:
-            print(f'Error: {result}')
-            return None
+        assert response.status_code == 200, response.text
+        print(json.dumps(result, indent=2))
+        return result
     except Exception as e:
         print(f'Error: {e}')
-        return None
+        pytest.fail(f"Live API request failed: {e}")
 
 
 def test_benign_activity():
@@ -165,19 +169,16 @@ def test_benign_activity():
     }
     
     try:
-        response = requests.post(f"{RANSOMWARE_API}/detect-layers", json=payload)
+        response = requests.post(f"{RANSOMWARE_API}/detect-layers", json=payload, headers=AUTH_HEADERS, timeout=REQUEST_TIMEOUT_SECONDS)
         print(f'Status Code: {response.status_code}')
         result = response.json()
         
-        if response.status_code == 200:
-            print(json.dumps(result, indent=2))
-            return result
-        else:
-            print(f'Error: {result}')
-            return None
+        assert response.status_code == 200, response.text
+        print(json.dumps(result, indent=2))
+        return result
     except Exception as e:
         print(f'Error: {e}')
-        return None
+        pytest.fail(f"Live API request failed: {e}")
 
 
 def main():

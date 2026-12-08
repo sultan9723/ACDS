@@ -7,6 +7,9 @@ const path = require('node:path');
 
 const directory = mkdtempSync(path.join(tmpdir(), 'acds-phishing-ui-'));
 const pageSource = readFileSync(path.join(__dirname, '../src/pages/PhishingModule.jsx'), 'utf8');
+const queueSource = readFileSync(path.join(__dirname, '../src/components/Phishing/PhishingCaseQueue.jsx'), 'utf8');
+const queueViewSource = readFileSync(path.join(__dirname, '../src/components/Phishing/PhishingCaseQueueView.jsx'), 'utf8');
+const apiSource = readFileSync(path.join(__dirname, '../src/utils/api.js'), 'utf8');
 const detailsSource = readFileSync(path.join(__dirname, '../src/components/Dashboard/IncidentDetails.jsx'), 'utf8');
 const output = path.join(directory, 'phishing-page.cjs');
 buildSync({
@@ -41,4 +44,14 @@ test('investigation details expose collapsed execution data and visible errors',
   assert.match(detailsSource, /Supporting indicators/);
   assert.match(detailsSource, /Extracted indicators are rule-derived signals/);
   assert.match(detailsSource, /Download matching incident PDF/);
+});
+
+test('case queue wiring preserves URL selection and bounded filters', () => {
+  assert.match(pageSource, /useSearchParams/);
+  assert.match(pageSource, /PhishingCaseQueue/);
+  assert.match(queueSource, /fetchPhishingInvestigationQueue/);
+  assert.match(queueViewSource, /Created from filter/);
+  assert.match(queueSource, /Retry/);
+  assert.match(apiSource, /api\.get\("\/threats\/investigations", \{ params \}\)/);
+  assert.match(apiSource, /expected_assignment_version/);
 });

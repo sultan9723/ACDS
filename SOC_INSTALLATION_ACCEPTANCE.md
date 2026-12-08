@@ -304,3 +304,34 @@ Result: **1 passed, 1 warning, exit 0, 4.73s**, using a unique authenticated
 running backend must load the current image/source before the browser
 submission can be retested. No restart was performed under the acceptance
 constraints. Browser submission remains **FAIL**, not passed.
+## Backend-only runtime update attempt — 2026-11-04
+
+Current HEAD at verification: `1bdfd5e147b7c677e990fa2936c001fb6a282f3e`.
+The working tree already contained unrelated source, runtime-data, generated,
+and documentation changes; none were discarded. C: had **7.85 GiB** free,
+above the 5 GiB build floor.
+
+The effective Compose configuration uses project `acds`; the backend build
+context is `C:\ACDS` with `backend/Dockerfile`, and backend source is copied
+into the image (`COPY ./backend /app`). Only `data` and `data/demo-reports`
+are bind-mounted, so a successful image build is required to load current
+backend source.
+
+Exact command run once:
+
+```powershell
+docker compose --progress plain build backend
+```
+
+Docker emitted only `Image acds-backend Building`. After the bounded overall
+window (approximately 15 minutes) there was no Dockerfile stage, layer, or
+underlying error output. The same build session was stopped with exit code 1
+after the final bounded diagnostic poll. No `compose up`, backend recreation,
+Mongo restart, volume operation, or frontend change was performed.
+
+Read-only live checks afterward: `/health` returned `healthy`, with database
+`acds` configured and connected and the ML model healthy. The live OpenAPI
+still contained `/api/v1/threats/investigations` but did **not** contain
+`/api/v1/threats/investigations/import`; this is the pre-update runtime, not
+evidence that the current source is loaded. Browser submission remains **FAIL**
+pending a successful backend-only rebuild/recreate and user retest.

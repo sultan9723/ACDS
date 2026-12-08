@@ -422,6 +422,207 @@ lacked `/api/v1/threats/investigations/import`. Current backend code is not
 confirmed loaded, and browser submission remains **FAIL** pending a successful
 backend-only rebuild/recreate and retest.
 
+## Phishing detector smoke benchmark — 2026-11-06
+
+The existing evaluation path was inspected in
+`backend/services/phishing_dataset.py`, `backend/services/phishing_test_run_service.py`,
+`backend/services/phishing_evaluation.py`, and `backend/ml/phishing_service.py`.
+The saved model is `backend/ml/models/phishing_model.pkl`; the configured
+threshold remains `0.35`. No model, threshold, service, or runtime data was
+changed.
+
+No configured local labeled dataset was present. The loader therefore used its
+code-defined `curated_builtin_fallback` (`5` phishing and `3` legitimate
+records). The model metadata identifies training data as
+`zefang-liu/phishing-email-dataset`, but the fallback records have no split,
+source provenance, or overlap proof relative to training. This result is a
+**smoke benchmark, not a held-out evaluation**.
+
+Exact command used:
+
+```powershell
+$env:PYTHONPATH='backend'; @'
+import json
+from services.phishing_dataset import PhishingDatasetLoader, SCENARIO_VERSION
+from services.phishing_evaluation import evaluate_phishing_prediction, summarize_phishing_evaluations
+from ml.phishing_service import PhishingDetectionService
+loader = PhishingDatasetLoader(dataset_path='__missing_local_dataset_for_smoke__')
+samples = loader.select_scenario('phishing_examples', SCENARIO_VERSION).samples + loader.select_scenario('legitimate_examples', SCENARIO_VERSION).samples
+service = PhishingDetectionService()
+results = []
+for sample in samples:
+    prediction = service.predict(sample['content'])
+    evaluation = evaluate_phishing_prediction(sample['expected_label'], prediction['is_phishing'], prediction['confidence'])
+    results.append({'sample_id': sample['dataset_record_id'], 'subject': sample['subject'][:80], 'expected_label': sample['expected_label'], 'predicted_label': evaluation['predicted_label'], 'confidence': prediction['confidence'], 'outcome': evaluation['outcome']})
+summary = summarize_phishing_evaluations([{'success': True, 'evaluation': evaluate_phishing_prediction(r['expected_label'], r['predicted_label'] == 'phishing', r['confidence'])} for r in results])
+print(json.dumps({'samples': len(results), 'phishing': sum(r['expected_label'] == 'phishing' for r in results), 'legitimate': sum(r['expected_label'] == 'legitimate' for r in results), 'confusion_matrix': summary['confusion_matrix'], 'precision': summary['precision'], 'recall': summary['recall'], 'misclassifications': [r for r in results if r['outcome'] in {'false_positive', 'false_negative'}]}, indent=2))
+'@ | python -
+```
+
+The script selected version `1.0` `phishing_examples` and
+`legitimate_examples`, ran `PhishingDetectionService.predict()` on all eight
+unique labeled records, and computed metrics with
+`evaluate_phishing_prediction()` / `summarize_phishing_evaluations()`.
+
+Results:
+
+```text
+samples: 8 (5 phishing, 3 legitimate)
+TP=3, TN=2, FP=1, FN=2
+false positives: 1
+false negatives: 2
+precision: 0.75 (75.0%)
+recall: 0.60 (60.0%)
+threshold: 0.35
+model loaded: yes; model type: TF-IDF + Logistic Regression
+```
+
+Sanitized misclassifications:
+
+- `PDS-B6EDBA1955B6D44E` — “Microsoft 365 password expiration notice” —
+  phishing predicted legitimate, confidence `0.298` (false negative).
+- `PDS-D009D7B7C29C7A2B` — “Invoice payment required immediately” — phishing
+  predicted legitimate, confidence `0.285` (false negative).
+- `PDS-F17957A790331AFC` — “Your Amazon.com order has shipped” — legitimate
+  predicted phishing, confidence `0.9284` (false positive).
+
+The first failure pattern to investigate is the borderline phishing false
+negative pattern: account/payment urgency messages scoring just below the
+current threshold. The legitimate transactional-order false positive should
+be investigated next for lexical over-weighting. This is diagnostic guidance,
+not a threshold-change recommendation and not evidence of customer detection
+effectiveness. The benchmark is too small and non-independent to support
+production performance claims.
+
+## Repository fixture benchmark and independence audit — 2026-11-06
+
+The training notebook (`ml_training/phishingmodel.ipynb`) loads
+`zefang-liu/phishing-email-dataset`, then performs an 80/20 stratified
+`train_test_split(random_state=42)` before fitting. The saved model metadata
+reports the same dataset and 14,920 training / 3,730 test samples. The actual
+training corpus and split records are not present in this checkout.
+
+The traceable local evaluation source was `backend/tests/test_data_loader.py`:
+14 code-defined fixtures (8 phishing, 6 legitimate). Its module comment says
+the samples are realistic examples based on common patterns, but it contains
+no dataset IDs, split manifest, hashes, or proof that they were excluded from
+the model's training corpus. Exact and normalized-content near-duplicate
+checks (SequenceMatcher threshold `0.85`) against the production curated
+fallback found zero exact pairs and zero near pairs. A cross-check against the
+actual training records was impossible because those records are absent.
+Therefore this is a **smoke benchmark, not a verified held-out evaluation**.
+
+Exact command:
+
+```powershell
+$env:PYTHONPATH='backend'; @'
+import json, re
+from difflib import SequenceMatcher
+from services.phishing_dataset import PhishingDatasetLoader
+from ml.phishing_service import PhishingDetectionService
+from services.phishing_evaluation import evaluate_phishing_prediction, summarize_phishing_evaluations
+from tests.test_data_loader import PHISHING_SAMPLES, LEGITIMATE_SAMPLES
+samples = []
+for i, sample in enumerate(PHISHING_SAMPLES): samples.append({'source': 'backend/tests/test_data_loader.py', 'id': f'test-phishing-{i+1:02d}', 'label': 'phishing', **sample})
+for i, sample in enumerate(LEGITIMATE_SAMPLES): samples.append({'source': 'backend/tests/test_data_loader.py', 'id': f'test-legitimate-{i+1:02d}', 'label': 'legitimate', **sample})
+loader = PhishingDatasetLoader(dataset_path='__missing_local_dataset_for_smoke__')
+fallback = loader._load_records()
+normalize = lambda value: re.sub(r'\s+', ' ', str(value).lower()).strip()
+key = lambda sample: normalize(sample['subject']) + ' | ' + normalize(sample['sender']) + ' | ' + normalize(sample['content'])
+all_samples = [{'source': 'curated_builtin_fallback', 'id': sample['dataset_record_id'], 'label': sample['expected_label'], **sample} for sample in fallback] + samples
+exact, near = [], []
+for i, left in enumerate(all_samples):
+    for right in all_samples[i+1:]:
+        left_key, right_key = key(left), key(right)
+        if left_key == right_key: exact.append((left['source'], left['id'], right['source'], right['id']))
+        elif SequenceMatcher(None, left_key, right_key).ratio() >= 0.85: near.append((left['id'], right['id']))
+service = PhishingDetectionService(); rows = []
+for sample in samples:
+    prediction = service.predict(sample['content'])
+    evaluation = evaluate_phishing_prediction(sample['label'], prediction['is_phishing'], prediction['confidence'])
+    rows.append({'id': sample['id'], 'subject': sample['subject'][:80], 'label': sample['label'], 'predicted': evaluation['predicted_label'], 'confidence': prediction['confidence'], 'outcome': evaluation['outcome']})
+summary = summarize_phishing_evaluations([{'success': True, 'evaluation': evaluate_phishing_prediction(row['label'], row['predicted'] == 'phishing', row['confidence'])} for row in rows])
+print(json.dumps({'exact_pairs': exact, 'near_pairs': near, 'metrics': summary['confusion_matrix'] | {'precision': summary['precision'], 'recall': summary['recall']}, 'misclassifications': [row for row in rows if row['outcome'] in {'false_positive', 'false_negative'}]}, indent=2))
+'@ | python -
+```
+
+The script imported `PHISHING_SAMPLES` and `LEGITIMATE_SAMPLES`, ran the
+current `PhishingDetectionService.predict()` at the configured threshold, and
+used `evaluate_phishing_prediction()` / `summarize_phishing_evaluations()`.
+It also compared normalized subject/sender/content strings between the
+repository fixtures and `curated_builtin_fallback`.
+
+Results at the unchanged threshold `0.35`:
+
+```text
+samples: 14 (8 phishing, 6 legitimate)
+TP=7, TN=2, FP=4, FN=1
+precision: 0.6364 (63.64%)
+recall: 0.875 (87.5%)
+model loaded: yes
+```
+
+Sanitized misclassifications:
+
+- `test-phishing-08` — “DocuSign: Document Ready for Signature” — missed
+  phishing, confidence `0.1435`.
+- `test-legitimate-01` — “Your Amazon.com order has shipped” — false alert,
+  confidence `0.5976`.
+- `test-legitimate-02` — “Your monthly statement is ready” — false alert,
+  confidence `0.6838`.
+- `test-legitimate-04` — “Weekly Newsletter: Tech Updates” — false alert,
+  confidence `0.4678`.
+- `test-legitimate-05` — “Your flight confirmation - AA1234” — false alert,
+  confidence `0.3831`.
+
+The false-alert pattern should be investigated first: four legitimate
+transactional/newsletter messages were flagged, suggesting lexical or URL
+feature over-weighting. The single DocuSign miss is the next pattern to
+review. No alternate threshold comparison was run because 14 non-independent
+fixtures are insufficient for a defensible trade-off, and no untouched final
+set exists. The live threshold remains unchanged.
+
+## Synthetic phishing challenge set — 2026-11-06
+
+Added `test_cases/phishing_synthetic_challenge.json` with eight newly authored
+inert samples: one legitimate and one phishing example for each of
+`document_signing`, `account_notice`, `receipt`, and `newsletter`. Every
+record has a stable ID, label, scenario, rationale, synthetic sender, and only
+`.test` links where links are needed. No customer data or external delivery is
+involved. `test_cases/evaluate_phishing_synthetic_challenge.py` runs the
+existing detector; it does not alter the model or threshold.
+
+Exact command:
+
+```powershell
+$env:PYTHONPATH='backend'; python test_cases/evaluate_phishing_synthetic_challenge.py
+```
+
+Result at the unchanged threshold `0.35`:
+
+```text
+samples: 8 (4 phishing, 4 legitimate)
+TP=4, TN=3, FP=1, FN=0
+precision: 0.80 (80.0%)
+recall: 1.00 (100.0%)
+```
+
+Scenario results:
+
+| Scenario | Samples | False positives | False negatives |
+|---|---:|---:|---:|
+| document signing | 2 | 0 | 0 |
+| account notices | 2 | 0 | 0 |
+| receipts | 2 | 1 | 0 |
+| newsletters | 2 | 0 | 0 |
+
+The only misclassification was `SYN-RECEIPT-LEG-001`, a synthetic legitimate
+receipt predicted phishing with confidence `0.8725`. This is a **synthetic
+challenge set**, not a real-world benchmark or held-out evaluation. The live
+threshold remains unchanged; no retraining, threshold comparison, Docker
+retry, or runtime change was performed.
+
+
 ## Local pilot freeze - 2026-11-08
 
 Tested parent: `9f84ea76fb59b7f8e5851a0839766fd61c7f698a`; tests used that

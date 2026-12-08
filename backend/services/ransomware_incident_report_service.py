@@ -98,6 +98,7 @@ class RansomwareIncidentReportService:
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "requested_by": requested_by,
             "severity": normalized["severity"],
+            "detection_mode": normalized["detection_mode"],
             "ml_threat_score": normalized["ml_threat_score"],
             "sha256": normalized["sha256"],
             "ai_summary": ai_summary,
@@ -208,6 +209,7 @@ class RansomwareIncidentReportService:
                 "RANSOMWARE_DETECTED" if detection.get("is_ransomware") else "SUSPICIOUS"
             ),
             "severity": str(severity).upper(),
+            "detection_mode": "model" if detection.get("model_used") in {"ml_model", "model"} else "heuristic" if detection.get("model_used") == "rule_based" else "unavailable",
             "ml_threat_score": round(confidence, 4),
             "source_host": result.get("source_host") or "unknown",
             "process_name": result.get("process_name") or sample.get("filename") or "unknown",
@@ -247,7 +249,7 @@ class RansomwareIncidentReportService:
             evidence.append("behavioral detection signals from the ransomware pipeline")
         return (
             f"The ransomware pipeline classified this incident as {data['severity']} with an "
-            f"ML threat score of {score}%. The assessment is based on "
+            f"threat score of {score}%. The assessment is based on "
             f"{', '.join(evidence)} and the observed verdict {data['overall_verdict']}."
         )
 
@@ -356,7 +358,7 @@ class RansomwareIncidentReportService:
             ["Detection Timestamp", normalized["timestamp"]],
             ["Verdict", normalized["overall_verdict"]],
             ["Severity", normalized["severity"]],
-            ["ML Threat Score", f"{normalized['ml_threat_score'] * 100:.1f}%"],
+            ["Threat Score", f"{normalized['ml_threat_score'] * 100:.1f}% ({normalized['detection_mode']})"],
             ["Source Host", normalized["source_host"]],
             ["Process", f"{normalized['process_name']} ({normalized.get('process_pid') or 'pid N/A'})"],
         ]
@@ -375,7 +377,7 @@ class RansomwareIncidentReportService:
             ["YARA Matches", ", ".join(normalized["yara_matches"]) or normalized["yara_status"]],
             ["PE Features Extracted", str(normalized["features_extracted"])],
         ]
-        story.extend([Paragraph("File And ML Evidence", section), self._table(file_rows)])
+        story.extend([Paragraph("File And Detector Evidence", section), self._table(file_rows)])
 
         mitre_rows = [["Technique", "Name", "Evidence"]]
         mitre_rows.extend([[item["technique"], item["name"], item["evidence"]] for item in mitre_mapping])

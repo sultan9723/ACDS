@@ -16,6 +16,7 @@ import ThreatMonitoringTable from "../components/Dashboard/ThreatMonitoringTable
 import IncidentDetails from "../components/Dashboard/IncidentDetails";
 import ThreatResponseFeed from "../components/Dashboard/ThreatResponseFeed";
 import SystemActivityLogs from "../components/Dashboard/SystemActivityLogs";
+import FullDemoPanel from "../components/Dashboard/FullDemoPanel";
 import { useDashboard } from "../context/DashboardContext";
 
 const severityRank = {
@@ -205,6 +206,8 @@ const Dashboard = () => {
           </div>
         </div>
       </section>
+
+      <FullDemoPanel />
 
       <section className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
         <StatsCard

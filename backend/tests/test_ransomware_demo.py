@@ -1,5 +1,6 @@
 from datetime import datetime
 
+from bson import ObjectId
 from fastapi.testclient import TestClient
 
 from api.routes import auth as auth_routes
@@ -8,6 +9,7 @@ from main import app
 from services import ransomware_demo_service
 from services.ransomware_demo_service import RansomwareDemoService
 from services.ransomware_incident_report_service import RansomwareIncidentReportService
+from services import ransomware_incident_report_service
 from agents.ransomware_detection_agent import RansomwareDetectionAgent
 
 
@@ -32,6 +34,7 @@ class Collection:
         self.records = []
 
     def insert_one(self, document):
+        document["_id"] = ObjectId()
         self.records.append(document.copy())
 
     def find_one(self, query):
@@ -86,6 +89,8 @@ def test_demo_route_schema_auth_and_missing_run(monkeypatch):
     monkeypatch.setattr(ransomware_routes, "get_ransomware_orchestrator_agent", lambda: Orchestrator())
     client = TestClient(app)
     app.dependency_overrides.pop(auth_routes.get_current_user, None)
+    assert client.get("/api/v1/ransomware/demo/scenarios").status_code == 401
+    assert client.get("/api/v1/ransomware/demo/runs").status_code == 401
     assert client.post("/api/v1/ransomware/demo/runs", json={"scenario_id": "ordinary-file-activity", "scenario_version": "v1"}).status_code == 401
     app.dependency_overrides[auth_routes.get_current_user] = lambda: {"id": "admin-1", "email": "admin@example.com"}
     try:
@@ -94,6 +99,69 @@ def test_demo_route_schema_auth_and_missing_run(monkeypatch):
         run_id = response.json()["run"]["run_id"]
         assert client.get(f"/api/v1/ransomware/demo/runs/{run_id}").status_code == 200
         assert client.get("/api/v1/ransomware/demo/runs/missing-run").status_code == 404
+    finally:
+        app.dependency_overrides.pop(auth_routes.get_current_user, None)
+
+
+def test_demo_catalog_run_history_and_matching_pdf_are_json_safe(monkeypatch, tmp_path):
+    collection = Collection()
+    monkeypatch.setattr(ransomware_demo_service, "get_collection", lambda _name: collection)
+    monkeypatch.setattr(ransomware_routes, "get_ransomware_orchestrator_agent", lambda: Orchestrator())
+    report_service = RansomwareIncidentReportService(tmp_path)
+    monkeypatch.setattr(ransomware_incident_report_service, "get_collection", lambda _name: None)
+    monkeypatch.setattr(ransomware_routes, "get_ransomware_incident_report_service", lambda: report_service)
+    app.dependency_overrides[auth_routes.get_current_user] = lambda: {"id": "admin-1", "email": "admin@example.com"}
+    client = TestClient(app)
+    try:
+        catalog = client.get("/api/v1/ransomware/demo/scenarios")
+        assert catalog.status_code == 200
+        assert {item["scenario_id"] for item in catalog.json()["scenarios"]} == {
+            "ordinary-file-activity",
+            "suspicious-encryption-like-activity",
+        }
+        ordinary = client.post(
+            "/api/v1/ransomware/demo/runs",
+            json={"scenario_id": "ordinary-file-activity", "scenario_version": "v1"},
+        )
+        suspicious = client.post(
+            "/api/v1/ransomware/demo/runs",
+            json={"scenario_id": "suspicious-encryption-like-activity", "scenario_version": "v1"},
+        )
+        assert ordinary.status_code == 200 and suspicious.status_code == 200
+        assert "_id" not in ordinary.json()["run"]
+        suspicious_run = suspicious.json()["run"]
+        assert suspicious_run["detection_mode"] == "heuristic"
+        assert suspicious_run["events"][0]["pipeline_results"]["detection"]["model_used"] == "rule_based"
+
+        collection.records.append({
+            "_id": ObjectId(),
+            "run_id": "RAN-DEMO-NESTED",
+            "created_at": datetime.now().isoformat(),
+            "events": [{"pipeline_results": {"nested_id": ObjectId()}}],
+        })
+        detail = client.get(f"/api/v1/ransomware/demo/runs/{suspicious_run['run_id']}")
+        assert detail.status_code == 200
+        assert "_id" not in detail.json()["run"]
+
+        event = suspicious_run["events"][0]
+        generated = client.post(
+            "/api/v1/ransomware/reports/generate",
+            json={"detection_result": event, "report_type": "technical"},
+        )
+        assert generated.status_code == 200
+        report = generated.json()["report"]
+        assert report["incident_id"] == event["incident_id"]
+        downloaded = client.get(f"/api/v1/ransomware/reports/{report['report_id']}/download")
+        assert downloaded.status_code == 200
+        assert downloaded.content.startswith(b"%PDF")
+        assert client.get("/api/v1/ransomware/reports/missing/download").status_code == 404
+
+        history = client.get("/api/v1/ransomware/demo/runs")
+        assert history.status_code == 200
+        assert all("_id" not in run for run in history.json()["runs"])
+        nested = next(run for run in history.json()["runs"] if run["run_id"] == "RAN-DEMO-NESTED")
+        nested_id = collection.records[-1]["events"][0]["pipeline_results"]["nested_id"]
+        assert nested["events"][0]["pipeline_results"]["nested_id"] == str(nested_id)
     finally:
         app.dependency_overrides.pop(auth_routes.get_current_user, None)
 

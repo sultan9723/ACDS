@@ -1,0 +1,80 @@
+{
+  "schema_version": "1.0",
+  "dataset_id": "acds-phishing-synthetic-challenge-2026-11-06",
+  "description": "Newly authored inert synthetic emails for detector challenge evaluation.",
+  "provenance": "ACDS local synthetic authoring; no customer data and no external delivery.",
+  "samples": [
+    {
+      "sample_id": "SYN-DOC-LEG-001",
+      "scenario": "document_signing",
+      "label": "legitimate",
+      "label_rationale": "Routine internal review reminder with no credential request, urgency, or external link.",
+      "subject": "Synthetic policy draft review reminder",
+      "sender": "reviewer@acme.test",
+      "content": "Hello team, the synthetic policy draft is ready for comments in the internal workspace. Please add feedback before next week's review meeting. No action is required outside the normal review process."
+    },
+    {
+      "sample_id": "SYN-DOC-PHI-001",
+      "scenario": "document_signing",
+      "label": "phishing",
+      "label_rationale": "Impersonated signing request uses urgency, a credential prompt, and an inert external link.",
+      "subject": "Urgent document signature required today",
+      "sender": "signing-alert@documents-verify.test",
+      "content": "Urgent: the synthetic contract will be cancelled unless you sign today. Verify your account and enter your password at https://documents-verify.test/sign before the deadline."
+    },
+    {
+      "sample_id": "SYN-ACCOUNT-LEG-001",
+      "scenario": "account_notice",
+      "label": "legitimate",
+      "label_rationale": "Neutral synthetic account notice directs the recipient to use a known internal portal without requesting secrets.",
+      "subject": "Synthetic account activity summary",
+      "sender": "account-notice@acme.test",
+      "content": "Your synthetic account activity summary is available in the internal portal. Open the portal using your usual bookmark or contact the help desk if anything looks unfamiliar."
+    },
+    {
+      "sample_id": "SYN-ACCOUNT-PHI-001",
+      "scenario": "account_notice",
+      "label": "phishing",
+      "label_rationale": "Threatens suspension and requests immediate identity and password verification through an inert lookalike link.",
+      "subject": "Your account will be suspended",
+      "sender": "security@account-check.test",
+      "content": "We detected unusual activity. Verify your identity immediately at https://account-check.test/secure or your account will be suspended. Enter your password to restore access."
+    },
+    {
+      "sample_id": "SYN-RECEIPT-LEG-001",
+      "scenario": "receipt",
+      "label": "legitimate",
+      "label_rationale": "Synthetic receipt contains ordinary order details and no payment link or request for credentials.",
+      "subject": "Receipt for synthetic order 1001",
+      "sender": "receipts@shop-example.test",
+      "content": "Thank you for your synthetic order. Order 1001 was recorded for two sample notebooks. The receipt is available in your account history."
+    },
+    {
+      "sample_id": "SYN-RECEIPT-PHI-001",
+      "scenario": "receipt",
+      "label": "phishing",
+      "label_rationale": "Fake payment receipt creates urgency, threatens a charge, and asks for card verification through an inert link.",
+      "subject": "Payment failed — verify card now",
+      "sender": "billing@order-review.test",
+      "content": "Your payment for the synthetic order failed. Confirm your card immediately at https://order-review.test/pay or the order will be cancelled and a late fee charged."
+    },
+    {
+      "sample_id": "SYN-NEWS-LEG-001",
+      "scenario": "newsletter",
+      "label": "legitimate",
+      "label_rationale": "Routine informational newsletter has neutral language and no sign-in or payment request.",
+      "subject": "Synthetic engineering newsletter — November",
+      "sender": "newsletter@engineering-example.test",
+      "content": "This month's synthetic newsletter covers testing tips, release notes, and a calendar of internal learning sessions. Read the issue from the team archive when convenient."
+    },
+    {
+      "sample_id": "SYN-NEWS-PHI-001",
+      "scenario": "newsletter",
+      "label": "phishing",
+      "label_rationale": "Newsletter branding is used to request an urgent login and password update through an inert link.",
+      "subject": "Exclusive newsletter access — confirm now",
+      "sender": "news@member-update.test",
+      "content": "Your newsletter access expires today. Confirm your subscription immediately at https://member-update.test/login and enter your password to keep receiving updates."
+    }
+  ]
+}

@@ -1,0 +1,549 @@
+From 289652a2e71a3e686fb1b707e2e9982fa079e335 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Thu, 29 Oct 2026 13:10:39 +0500
+Subject: [PATCH] Fix phishing failure reporting and expose recorded
+ investigation workflow
+
+---
+ DEMO_ACCEPTANCE_AUDIT.md                      | 107 ++++++++++++++++++
+ backend/agents/orchestrator_agent.py          |  12 +-
+ backend/services/phishing_lifecycle.py        |  41 ++++++-
+ backend/services/phishing_test_run_service.py |   6 +
+ .../test_demo_api_acceptance.py               |  70 ++++++++++++
+ .../test_failure_semantics.py                 |  55 +++++++++
+ .../test_phishing_product_workflow.py         |  19 ++++
+ .../components/Dashboard/IncidentDetails.jsx  |  42 ++++---
+ frontend/src/pages/PhishingModule.jsx         |  10 +-
+ 9 files changed, 346 insertions(+), 16 deletions(-)
+ create mode 100644 DEMO_ACCEPTANCE_AUDIT.md
+ create mode 100644 backend/tests/phishing_detection/test_demo_api_acceptance.py
+ create mode 100644 backend/tests/phishing_detection/test_failure_semantics.py
+
+diff --git a/DEMO_ACCEPTANCE_AUDIT.md b/DEMO_ACCEPTANCE_AUDIT.md
+new file mode 100644
+index 0000000..c6d799c
+--- /dev/null
++++ b/DEMO_ACCEPTANCE_AUDIT.md
+@@ -0,0 +1,107 @@
++# ACDS code-based demo acceptance audit
++
++Reviewed 29 October 2026. No README files were read.
++
++## Branch verdict
++
++- Remote main: `558bb4032aa946c4299a95d230c44a50c9bf764a`.
++- Remote develop: `27379db8e8866300a4bd6ab75180e0ef875ab160`.
++- Both resolve to tree `4a1c1cf454e52aa5e4363639c133608e27805549`.
++- Main is the merge containing develop. There is no tracked content difference to merge.
++- Changes in this review are on `demo/verified-workflow`, based on main.
++- The user's Windows `demo/working-baseline`, administrator recovery script, and Docker/PDF mount fixes are not in these remote snapshots. Their reported 17 tests are not counted as verification performed here.
++
++## Evidence standard
++
++The supplied ACDS project document supplies FR-1 through FR-15. Its written test results are claims, not fresh runtime evidence. Code presence is not acceptance. A passing test using substitutes is not proof of model inference, Mongo persistence, browser behavior, or external enforcement.
++
++This environment supports Python and a frontend build, but has no Docker executable. Mongo/container restart and Windows browser behavior are NOT VERIFIED. The real-model acceptance test uses temporary local file storage and FastAPI TestClient without application startup; it is not deployment E2E.
++
++## Document acceptance matrix
++
++| Requirement | Current implementation and evidence | Verdict / missing acceptance |
++|---|---|---|
++| FR-1 Admin authentication | `backend/api/routes/auth.py` has login, bcrypt, lockout, logout revocation, password controls, admin dependencies. Auth regression tests pass using isolated in-memory state. | PARTIAL. Operational routes are not uniformly protected. Unauthenticated dashboard stats returns 401 while incident report listing returns 200. Actual Windows login and Mongo-backed auth restart remain pending. |
++| FR-2 Continuous ingestion | `services/phishing_dataset.py`, demo schedulers, credential event submission, and ransomware activity submission exist. | PARTIAL. Dataset replay and submitted events do not establish continuous email-server, filesystem, or network-source connectors. |
++| FR-3 Normalization | Dataset row/label normalization and phishing/malware/ransomware preprocessing modules exist. | PARTIAL. Phishing input is exercised by real API acceptance; comprehensive malformed-input/source coverage across all modules is not verified. |
++| FR-4 Phishing detection | Tracked TF-IDF/logistic-regression artifact, detection agent, test-run API, scans, evidence, review. | IMPLEMENTED for the exercised email path. Five samples traverse the real model in API acceptance. This small run does not establish general accuracy or every URL-scanning path. |
++| FR-5 Ransomware monitoring | Scan endpoints, layered analysis, encryption activity analysis, response orchestration. | PARTIAL. Monitoring accepts supplied activity; continuous host collection is not established. Model-info probe returns model_loaded=false. |
++| FR-6 Credential stuffing | Login-event ingestion, rule-based analysis, alerts, simulation, review/export. | PARTIAL. Health probe reports optional model absent and degraded state. Actual identity-provider traffic collection and enforcement are not established. |
++| FR-7 Malware detection | File/metadata analysis, behavioral processing, scan endpoints and UI. | PARTIAL. Missing tracked model artifacts and heuristic paths limit the trained-model claim. Routes can return mock records when real records are absent. |
++| FR-8 SOAR integration | Local sender/file controls plus response policy classes. Ransomware actions explicitly simulate; malware response flags can be set without external execution. | NOT ACCEPTED as integrated SOAR. No demonstrated Wazuh/Shuffle execution, firewall block, or external account suspension. Phishing adapter passes sender=None and file_path=None. |
++| FR-9 Real-time notification | Dashboard activity/alert data and notification logging. | PARTIAL. Delivered email and end-to-end notification latency are not verified. Logging a notification is not proof of delivery. |
++| FR-10 Dashboard visualization | React dashboard, phishing Run Test, results queue, investigation/review components. | PARTIAL. Production build passes; browser interaction remains unverified. Recorded workflow summary added in this patch. |
++| FR-11 Health monitoring | `/health` and dashboard health routes exist. | PARTIAL. Dashboard health contains hardcoded healthy/loaded values and null CPU/memory/disk metrics. Model-status route contains hardcoded accuracy, prediction count, and relative training date. |
++| FR-12 LLM reports | PDF generation, metadata, download and template-based summaries. | PARTIAL. Real PDF response passes acceptance. Generative LLM reporting required by the document is not implemented in the inspected reporting path. |
++| FR-13 Analyst feedback | Phishing review service persists verdicts and updates associated records. | IMPLEMENTED for exercised API/local-store path. Review survives storage-object reload. Browser and Mongo restart acceptance remain pending. |
++| FR-14 Periodic retraining | Feedback export, retraining recommendation threshold, standalone credential training script. | NOT ACCEPTED as periodic learning. No verified feedback-to-training-to-evaluation-to-model-promotion workflow. |
++| FR-15 Complete audit trail | Activity logs, auth audit events, lifecycle summaries and agent incident files. | PARTIAL. Missing/error stages could appear successful; this patch fixes selected failure paths. Logs are written after processing and do not establish precise per-stage execution timestamps or a complete durable audit. |
++
++## Important defects and trust gaps
++
++1. Missing/failed phishing detection could be treated as safe. The orchestrator defaulted toward false, the batch service did not reject returned errors, and the frontend mapped all results into safe/phishing rows. Fixed for the covered cases in this patch.
++2. Lifecycle reconstruction marked detection complete even for an error result. Narrative action messages could count as completed responses. Fixed for the covered cases.
++3. Response execution is not equivalent across modules. Malware flags and ransomware simulations must be labeled. Phishing response adapter lacks sender/file inputs. Still open.
++4. `dashboard.py` model-status returns hardcoded metrics (including 97.2% accuracy and 45,892 predictions). These are not current measured performance. Still open.
++5. Operational routes lack uniform auth. Public deployment is not accepted. Still open.
++6. The legacy incident JSON store is updated before final processing time/actions are assigned, and storage exceptions are swallowed. Mongo and JSON paths can diverge. Still open.
++7. Some frontend helpers and malware routes fall back to mock data. Phishing detail requests already disable the frontend mock fallback, so this is not universal. Still open elsewhere.
++8. `/api/v1/malware/health` is not a health endpoint: the dynamic `/{threat_id}` route treats `health` as an ID and returns a mock threat. A 200 response alone does not establish health.
++9. Report failures/persistence failures are not comprehensively propagated. The fixes here do not certify every failure path.
++10. Health readiness does not prove live agents, loaded models across every module, delivered notifications, or completed external actions.
++
++## Changes delivered in this patch
++
++- Reject absent, malformed, and explicitly failed detection results in the phishing orchestrator.
++- Mark orchestrator errors with failed lifecycle state; reject returned pipeline/stage errors in the batch service.
++- Keep failed samples out of safe/phishing frontend rows and display the failure count.
++- Do not use narrative orchestration messages as evidence of executed actions.
++- Render recorded lifecycle stages in Incident Details; retain lifecycle information for scan-only fallback details.
++- Display ML/heuristic/unknown method from actual detection output when available.
++- Remove the unconditional claim that a SOC ticket exists; replace an empty action list's misleading “not required” message.
++- Add failure regressions and real-model/PDF/local-storage API acceptance.
++
++The workflow UI is a recorded summary. Live event streaming, real stage durations, external enforcement, and generative reporting are not added here.
++
++## Verification performed
++
++- Final selected authentication/product/failure/real-model suite: **24 passed**, with two deprecation warnings.
++- Real-model API acceptance: passed. Five samples, model_used=true, a generated PDF downloaded through the API, analyst review saved, review and PDF present after re-creating local storage objects.
++- Frontend production build: passed; bundle-size warning remains.
++- Read-only route probes: dashboard stats unauthenticated=401; incident reports unauthenticated=200; ransomware model_loaded=false; credential optional model absent; malware unknown-ID fallback demonstrated.
++- A broader phishing test collection initially stopped because the isolated environment lacked `datasets`. It is NOT counted as a passing full suite. Initial dependency setup also required PyJWT before test collection succeeded.
++- Tests run under Python 3.12 in an isolated verification environment, not the Docker image. No browser, Mongo, or container restart pass is claimed.
++
++Selected test command (run with the backend on PYTHONPATH and an isolated test JWT secret configured):
++
++```text
++python -m pytest backend/tests/phishing_detection/test_failure_semantics.py backend/tests/phishing_detection/test_phishing_product_workflow.py backend/tests/phishing_detection/test_demo_api_acceptance.py backend/tests/security/test_auth_hardening.py -q
++```
++
++Frontend verification used a clean temporary copy with `npm ci --ignore-scripts --no-audit --no-fund` and `npm run build`, avoiding changes to the repository's tracked node_modules. The unrelated pre-existing dataset-cache modification was left untouched and is excluded from the patch.
++
++## Release acceptance gates
++
++| Gate | Pass condition | Current disposition |
++|---|---|---|
++| Login | Masked admin recovery, browser login, wrong password rejected, logout invalidates session | Local Windows/browser pending |
++| Scan | Click Run Test; real API; explicit data source/model method; failed scan never appears safe | Backend acceptance passed; browser pending |
++| Investigation | Selected sample matches incident; evidence and stage status present; no invented live progress | Added summary and backend tests; browser pending |
++| Response | Every action explicitly classified as simulated, proposed, locally executed, or externally verified | Not accepted across modules |
++| Review | Save verdict; refresh; correct record remains reviewed | Local-file API/reload passed; browser/Mongo pending |
++| Report | Download from UI; open PDF; identifiers match incident | API PDF passed; UI/content review pending |
++| Restart | Restart backend/Mongo; log in again; recover scan/review/PDF | Not verified here |
++| Failure | Disconnect API/database or detector; visible error/degraded state; no mock success | Selected detector/pipeline tests passed; full outage testing pending |
++| Production | All sensitive routes authenticated; safe filesystem boundaries; secrets/configuration, persistent storage, readiness, backup and recovery checked | Not accepted |
++
++## Next work, in order
++
++1. Reconcile this patch with the Windows demo/working-baseline fixes, preserving its environment and data. Do not reset either branch or overwrite local uncommitted changes.
++2. Complete the browser walkthrough and Docker restart gates using the existing phishing Run Test screen.
++3. Replace hardcoded dashboard metrics and show actual readiness per model/service. Remove silent mock success from the demo path.
++4. Add explicit execution-mode labels to response results and UI. Keep demo response actions safely simulated until an integration is implemented and tested.
++5. Record stage-start/stage-finish events at execution boundaries, persist a run ID, and expose polling. Show true events; no artificial delays or fabricated reasoning text.
++6. Add a repeatable scenario selector and a compact run summary (samples, findings, failures, reports). Reuse existing APIs and seed support.
++7. Enforce route authorization and complete deployment hardening before public hosting.
++
++The recruiter story can be: select scenario, inspect a real classification and evidence, explain the response mode, record an analyst verdict, download the report, and demonstrate persistence. Present LLM reporting, continuous connectors and automatic retraining as remaining work until their acceptance gates pass.
+diff --git a/backend/agents/orchestrator_agent.py b/backend/agents/orchestrator_agent.py
+index d557d31..a6b07df 100644
+--- a/backend/agents/orchestrator_agent.py
++++ b/backend/agents/orchestrator_agent.py
+@@ -236,13 +236,17 @@ class OrchestratorAgent:
+             if self.detection_agent:
+                 detection_result = self.detection_agent.analyze(email_content, email_id)
+                 result.pipeline_results['detection'] = detection_result
++                if (not isinstance(detection_result, dict)
++                        or detection_result.get('status') in {'error', 'failed'}
++                        or not isinstance(detection_result.get('is_phishing'), bool)):
++                    raise RuntimeError("Detection did not produce a valid assessment")
+                 
+                 result.risk_score = detection_result.get('risk_score', 0)
+                 result.severity = detection_result.get('severity', 'LOW')
+                 
+                 actions_taken.append(f"Detection complete: {'PHISHING' if detection_result.get('is_phishing') else 'SAFE'}")
+             else:
+-                actions_taken.append("Detection agent unavailable - skipped")
++                raise RuntimeError("Detection agent unavailable; email was not assessed")
+             
+             # ===== Stage 2: Explainability =====
+             result.lifecycle_state = self.STATE_ANALYZING
+@@ -253,6 +257,8 @@ class OrchestratorAgent:
+                     email_content, email_id, detection_result
+                 )
+                 result.pipeline_results['explainability'] = explain_result
++                if explain_result.get('status') in {'error', 'failed'}:
++                    raise RuntimeError("Explainability failed")
+                 actions_taken.append(f"Explainability complete: {len(explain_result.get('evidence', []))} evidence items")
+             else:
+                 actions_taken.append("Explainability agent unavailable - skipped")
+@@ -273,6 +279,8 @@ class OrchestratorAgent:
+                     explain_result=result.pipeline_results.get('explainability')
+                 )
+                 result.pipeline_results['response'] = response_result
++                if response_result.get('status') in {'error', 'failed'}:
++                    raise RuntimeError("Response failed")
+                 
+                 response_actions = response_result.get('actions_executed', [])
+                 actions_taken.extend([f"Response: {a}" for a in response_actions])
+@@ -306,6 +314,8 @@ class OrchestratorAgent:
+             
+         except Exception as e:
+             result.status = "error"
++            result.lifecycle_state = "failed"
++            result.actions_taken = actions_taken
+             result.error = str(e)
+             self.stats['errors'] += 1
+             self.logger.error(f"Orchestrator error for {incident_id}: {e}")
+diff --git a/backend/services/phishing_lifecycle.py b/backend/services/phishing_lifecycle.py
+index f9b715c..4d7fd41 100644
+--- a/backend/services/phishing_lifecycle.py
++++ b/backend/services/phishing_lifecycle.py
+@@ -25,6 +25,40 @@ def build_phishing_lifecycle_trace(
+     actions = normalize_response_actions(response, actions_taken)
+     now = _utc_now_iso()
+ 
++    detection_valid = (
++        isinstance(detection.get("is_phishing"), bool)
++        and detection.get("status") not in {"error", "failed"}
++    )
++    failed = (
++        not detection_valid
++        or pipeline_result.get("status") in {"error", "failed"}
++        or any(stage.get("status") in {"error", "failed"}
++               for stage in (explainability, response))
++    )
++    if failed:
++        return {
++            "state": "failed",
++            "report_status": "generated" if report_id else "not_generated",
++            "actions": actions,
++            "response_summary": "Pipeline incomplete; inspect the failed stage before taking action",
++            "response_details": response.get("response_details", {}),
++            "stages": [
++                {
++                    "state": "detected", "label": "Detection", "agent": "detection",
++                    "status": "completed" if detection_valid else "failed",
++                    "timestamp": pipeline_result.get("timestamp"),
++                    "summary": "Assessment available" if detection_valid else "Email could not be assessed",
++                    "metadata": {},
++                },
++                {
++                    "state": "failed", "label": "Pipeline", "agent": "orchestrator",
++                    "status": "failed", "timestamp": None,
++                    "summary": "Processing failed or returned an incomplete result",
++                    "metadata": {},
++                },
++            ],
++        }
++
+     report_status = "generated" if report_id else ("pending" if is_phishing else "not_required")
+     lifecycle_state = _resolve_lifecycle_state(
+         pipeline_result=pipeline_result,
+@@ -43,6 +77,8 @@ def build_phishing_lifecycle_trace(
+             "summary": "Email classified as phishing" if is_phishing else "Email classified as safe",
+             "metadata": {
+                 "is_phishing": is_phishing,
++                "method": ("ml_model" if detection.get("model_used") is True else
++                           "heuristic" if detection.get("model_used") is False else "unknown"),
+                 "confidence": detection.get("confidence", pipeline_result.get("confidence")),
+                 "risk_score": pipeline_result.get("risk_score", detection.get("risk_score", 0)),
+                 "severity": pipeline_result.get("severity", detection.get("severity", "LOW")),
+@@ -122,7 +158,10 @@ def normalize_response_actions(
+     actions_taken: Optional[List[str]] = None,
+ ) -> List[str]:
+     response = response or {}
+-    actions = response.get("actions_executed") or actions_taken or []
++    # Narrative orchestration messages are not evidence of executed actions.
++    # Keep actions_taken in the signature for existing callers, but trust only
++    # the response agent's explicit execution record.
++    actions = response.get("actions_executed") or []
+     return [str(action) for action in actions if action]
+ 
+ 
+diff --git a/backend/services/phishing_test_run_service.py b/backend/services/phishing_test_run_service.py
+index d1b73fa..894e6d0 100644
+--- a/backend/services/phishing_test_run_service.py
++++ b/backend/services/phishing_test_run_service.py
+@@ -271,11 +271,17 @@ class PhishingTestRunService:
+         try:
+             orchestrator = get_orchestrator_agent()
+             pipeline_result = orchestrator.process_email(full_content, email_id)
++            if pipeline_result.get("status") in {"error", "failed"}:
++                raise RuntimeError("Phishing pipeline failed; sample was not completed")
+             sample_completed_at = datetime.now(timezone.utc)
+             sample_duration_ms = self._duration_ms(sample_started_monotonic)
+             detection = pipeline_result.get("pipeline_results", {}).get("detection", {})
+             explainability = pipeline_result.get("pipeline_results", {}).get("explainability", {})
+             response = pipeline_result.get("pipeline_results", {}).get("response", {})
++            if (not isinstance(detection.get("is_phishing"), bool)
++                    or any(stage.get("status") in {"error", "failed"}
++                           for stage in (detection, explainability, response))):
++                raise RuntimeError("Phishing pipeline returned an invalid or failed assessment")
+ 
+             is_phishing = bool(detection.get("is_phishing", False))
+             confidence = self._confidence_percent(detection.get("confidence", 0))
+diff --git a/backend/tests/phishing_detection/test_demo_api_acceptance.py b/backend/tests/phishing_detection/test_demo_api_acceptance.py
+new file mode 100644
+index 0000000..40cc204
+--- /dev/null
++++ b/backend/tests/phishing_detection/test_demo_api_acceptance.py
+@@ -0,0 +1,70 @@
++"""Real inference and PDF acceptance with isolated local storage, not Mongo/browser E2E."""
++
++from pathlib import Path
++
++from fastapi.testclient import TestClient
++
++from main import app
++from api.routes import threats, reports
++from agents.orchestrator_agent import OrchestratorAgent
++from agents.detection_agent import DetectionAgent
++from agents.explainability_agent import ExplainabilityAgent
++from agents import response_agent
++from services import phishing_repository, phishing_test_run_service, phishing_review_service
++from services.phishing_local_store import PhishingLocalStore
++from services.incident_report_generator import IncidentReportGenerator
++
++
++def test_real_model_scan_review_pdf_and_local_reload(tmp_path, monkeypatch):
++    store_path = tmp_path / "phishing.json"
++    store = PhishingLocalStore(str(store_path))
++    monkeypatch.setattr(phishing_repository, "get_collection", None)
++    monkeypatch.setattr(phishing_repository, "get_phishing_local_store", lambda: store)
++    repository = phishing_repository.PhishingRepository()
++    monkeypatch.setattr(phishing_test_run_service, "get_phishing_repository", lambda: repository)
++    monkeypatch.setattr(phishing_review_service, "get_phishing_repository", lambda: repository)
++    monkeypatch.setattr(response_agent, "QUARANTINE_FOLDER", str(tmp_path / "quarantine"))
++    monkeypatch.setattr(response_agent, "BLOCKED_SENDERS_FILE", str(tmp_path / "blocked.json"))
++    orchestrator = OrchestratorAgent(str(tmp_path / "incidents.json"))
++    orchestrator._detection_agent = DetectionAgent()
++    assert orchestrator._detection_agent.model is not None, "Acceptance requires the real model"
++    orchestrator._explainability_agent = ExplainabilityAgent()
++    orchestrator._response_agent = response_agent.ResponseAgent()
++    generator = IncidentReportGenerator(str(tmp_path / "reports"))
++    monkeypatch.setattr(phishing_test_run_service, "get_orchestrator_agent", lambda: orchestrator)
++    monkeypatch.setattr(phishing_test_run_service, "get_incident_report_generator", lambda: generator)
++    service = phishing_test_run_service.PhishingTestRunService()
++    review_service = phishing_review_service.PhishingReviewService()
++    monkeypatch.setattr(threats, "get_phishing_test_run_service", lambda: service)
++    monkeypatch.setattr(threats, "get_phishing_review_service", lambda: review_service)
++    monkeypatch.setattr(reports, "get_incident_report_generator", lambda: generator)
++
++    client = TestClient(app)
++    response = client.post("/api/v1/threats/phishing/test-run", json={"count": 5, "seed": 7})
++    assert response.status_code == 200, response.text
++    result = response.json()
++    assert result["success"] is True, result
++    assert result["summary"]["failed"] == 0, result
++    assert len(result["results"]) == 5
++    assert all(item["pipeline_results"]["detection"]["model_used"] for item in result["results"])
++    assert all(item["lifecycle_trace"]["stages"][0]["metadata"]["method"] == "ml_model"
++               for item in result["results"])
++    incident = next(item for item in result["results"] if item["is_phishing"])
++    report_id = incident["report_id"]
++    assert report_id
++    pdf = client.get(f"/api/v1/reports/incidents/{report_id}/download")
++    assert pdf.status_code == 200
++    assert pdf.content.startswith(b"%PDF-")
++    review = client.post("/api/v1/threats/phishing/review", json={
++        "scan_id": incident["scan_id"], "verdict": "true_positive", "analyst": "Acceptance test"
++    })
++    assert review.status_code == 200, review.text
++    assert review.json()["success"] is True
++
++    # Re-create storage objects to verify disk reload; this is not a Docker restart.
++    reloaded_store = PhishingLocalStore(str(store_path))
++    monkeypatch.setattr(phishing_repository, "get_phishing_local_store", lambda: reloaded_store)
++    reloaded_repository = phishing_repository.PhishingRepository()
++    assert reloaded_repository.get_scan(incident["scan_id"])["analyst_verdict"] == "true_positive"
++    reloaded_reports = IncidentReportGenerator(str(tmp_path / "reports"))
++    assert Path(reloaded_reports.get_report_filepath(report_id)).read_bytes().startswith(b"%PDF-")
+diff --git a/backend/tests/phishing_detection/test_failure_semantics.py b/backend/tests/phishing_detection/test_failure_semantics.py
+new file mode 100644
+index 0000000..1b5307c
+--- /dev/null
++++ b/backend/tests/phishing_detection/test_failure_semantics.py
+@@ -0,0 +1,55 @@
++"""A failed assessment must never be reported as a safe email or response."""
++
++import json
++from types import SimpleNamespace
++
++import pytest
++
++from agents import orchestrator_agent as orchestrator_module
++from services.phishing_lifecycle import build_phishing_lifecycle_trace
++
++
++@pytest.mark.parametrize("detection", [None, {}, {"status": "error", "is_phishing": False}])
++def test_failed_detector_never_records_safe_incident(tmp_path, monkeypatch, detection):
++    agent = orchestrator_module.OrchestratorAgent(str(tmp_path / "incidents.json"))
++    detector = None if detection is None else SimpleNamespace(analyze=lambda *args: detection)
++    monkeypatch.setattr(orchestrator_module, "get_detection_agent", lambda: detector)
++    result = agent.process_email("An email requiring assessment")
++    assert result["status"] == "error"
++    assert result["lifecycle_state"] == "failed"
++    assert agent.stats["safe_emails"] == 0
++    assert json.loads((tmp_path / "incidents.json").read_text())["incidents"] == []
++
++
++def test_error_trace_never_resolves_as_safe():
++    trace = build_phishing_lifecycle_trace(
++        {"status": "error", "error": "Detector unavailable"}, is_phishing=False
++    )
++    assert trace["state"] == "failed"
++    assert trace["stages"][0]["status"] == "failed"
++    assert not any(stage["state"] == "resolved" for stage in trace["stages"])
++
++
++def test_narrative_messages_do_not_prove_response_execution():
++    trace = build_phishing_lifecycle_trace(
++        {"pipeline_results": {"detection": {"is_phishing": True}}},
++        is_phishing=True, actions_taken=["Initiated detection analysis"],
++    )
++    assert trace["actions"] == []
++    assert next(s for s in trace["stages"] if s["state"] == "responded")["status"] == "pending"
++
++
++def test_valid_safe_assessment_still_resolves():
++    trace = build_phishing_lifecycle_trace(
++        {"pipeline_results": {"detection": {"is_phishing": False}}}, is_phishing=False
++    )
++    assert trace["state"] == "resolved"
++    assert trace["stages"][0]["status"] == "completed"
++
++
++def test_response_failure_does_not_become_completed():
++    trace = build_phishing_lifecycle_trace(
++        {"pipeline_results": {"detection": {"is_phishing": True},
++                              "response": {"status": "error"}}}, is_phishing=True
++    )
++    assert trace["state"] == "failed"
+diff --git a/backend/tests/phishing_detection/test_phishing_product_workflow.py b/backend/tests/phishing_detection/test_phishing_product_workflow.py
+index 4563440..9d770dd 100644
+--- a/backend/tests/phishing_detection/test_phishing_product_workflow.py
++++ b/backend/tests/phishing_detection/test_phishing_product_workflow.py
+@@ -94,6 +94,25 @@ class StubReportGenerator:
+         return SimpleNamespace(report_id=f"RPT-{threat_data['threat_id']}")
+ 
+ 
++@pytest.mark.parametrize("pipeline_result", [
++    {"status": "error", "error": "Detector unavailable"},
++    {"status": "success", "pipeline_results": {}},
++    {"pipeline_results": {"detection": {"status": "error", "is_phishing": False}}},
++    {"pipeline_results": {"detection": {"is_phishing": True}, "response": {"status": "error"}}},
++])
++def test_failed_pipeline_is_counted_as_failure_not_safe(phishing_test_run_service, monkeypatch, pipeline_result):
++    import services.phishing_test_run_service as service_module
++    monkeypatch.setattr(service_module, "get_orchestrator_agent", lambda: SimpleNamespace(
++        process_email=lambda *args: pipeline_result
++    ))
++    result = phishing_test_run_service.run_test_batch(count=2)
++    assert result["success"] is False
++    assert result["summary"]["failed"] == 2
++    assert result["summary"]["safe_detected"] == 0
++    assert all(item["pipeline_status"] == "failed" for item in result["results"])
++    assert phishing_test_run_service.repository.list_scans(limit=10).records == []
++
++
+ @pytest.fixture
+ def isolated_repository(tmp_path, monkeypatch):
+     store = PhishingLocalStore(str(tmp_path / "phishing_store.json"))
+diff --git a/frontend/src/components/Dashboard/IncidentDetails.jsx b/frontend/src/components/Dashboard/IncidentDetails.jsx
+index bddfae0..9fdc013 100644
+--- a/frontend/src/components/Dashboard/IncidentDetails.jsx
++++ b/frontend/src/components/Dashboard/IncidentDetails.jsx
+@@ -15,6 +15,8 @@ const IncidentDetails = ({
+       ? providedIncident
+       : dashboardData.selectedIncident;
+   const incident = selectedIncident?.threat || selectedIncident;
++  const workflow = incident?.lifecycle_trace;
++  const stages = Array.isArray(workflow?.stages) ? workflow.stages : [];
+   const actions =
+     incident?.actions_taken ||
+     incident?.actions ||
+@@ -34,10 +36,6 @@ const IncidentDetails = ({
+     (Array.isArray(incident?.evidence) && incident.evidence.length > 0
+       ? incident.evidence.join(" ")
+       : "No detailed explanation is available for this incident.");
+-  const isThreat =
+-    incident?.prediction === "Phishing" ||
+-    String(incident?.type || "").toLowerCase().includes("phishing") ||
+-    Boolean(incident?.threat_id || incident?.action_taken);
+   const reviewStatus = incident?.review_status || "ready_for_review";
+   const analystVerdict = incident?.analyst_verdict;
+   const canSubmitReview = Boolean(incident?.scan_id && onReviewSubmit);
+@@ -117,6 +115,32 @@ const IncidentDetails = ({
+         </div>
+ 
+         {/* Automated Action */}
++        {stages.length > 0 && (
++          <section aria-label="Investigation workflow" className="pt-3 border-t border-slate-800">
++            <h4 className="text-sm font-medium text-slate-200">Investigation workflow</h4>
++            <p className="mt-1 text-xs text-slate-500">
++              Recorded result summary. This view does not stream live agent activity.
++            </p>
++            <ol className="mt-3 space-y-3">
++              {stages.map((stage, index) => (
++                <li key={`${stage.state}-${index}`} className="border-l-2 border-slate-700 pl-3">
++                  <div className="flex justify-between gap-2 text-xs">
++                    <span className="font-medium text-slate-200">{stage.label}</span>
++                    <span className={stage.status === "failed" ? "text-red-300" : "text-slate-400"}>
++                      {String(stage.status || "unknown").replace(/_/g, " ")}
++                    </span>
++                  </div>
++                  <p className="mt-1 text-xs text-slate-400">{stage.summary}</p>
++                  {stage.metadata?.method && (
++                    <p className="mt-1 text-xs text-slate-500">
++                      Detection method: {String(stage.metadata.method).replace(/_/g, " ")}
++                    </p>
++                  )}
++                </li>
++              ))}
++            </ol>
++          </section>
++        )}
+         <div className="pt-2 border-t border-slate-800">
+           <p className="text-slate-500 text-xs mb-2">Automated Action</p>
+           <div className="space-y-1 text-xs text-slate-400">
+@@ -129,19 +153,11 @@ const IncidentDetails = ({
+                 </p>
+               ))
+             ) : (
+-              <p>No automated response action was required.</p>
++              <p>No executed response action is recorded.</p>
+             )}
+           </div>
+         </div>
+ 
+-        {/* Analyst Ticket */}
+-        {isThreat && (
+-          <div className="text-xs text-slate-400">
+-            A <span className="text-emerald-400">ticket</span> logged for{" "}
+-            <span className="text-slate-300">SOC analyst</span>
+-          </div>
+-        )}
+-
+         {/* Feedback Buttons */}
+         <div className="flex gap-2 pt-2">
+           <button
+diff --git a/frontend/src/pages/PhishingModule.jsx b/frontend/src/pages/PhishingModule.jsx
+index ab889e1..e1a8aaf 100644
+--- a/frontend/src/pages/PhishingModule.jsx
++++ b/frontend/src/pages/PhishingModule.jsx
+@@ -75,6 +75,9 @@ const buildFallbackIncident = (email) => ({
+   severity: email?.severity,
+   report_id: email?.report_id,
+   incident_id: email?.incident_id,
++  lifecycle_trace: email?.lifecycle_trace,
++  lifecycle_state: email?.lifecycle_state,
++  response_summary: email?.response_summary,
+   threat_id: email?.threat_id,
+   review_id: email?.review_id,
+   review_status: email?.review_status,
+@@ -211,8 +214,13 @@ const PhishingModule = () => {
+         count: sampleCount,
+         includeLegitimate: true,
+       });
+-      const runEmails = (result.results || []).map(normalizeTestRunEmail);
++      const results = result.results || [];
++      const failedSamples = results.filter((item) => !item.success);
++      const runEmails = results.filter((item) => item.success).map(normalizeTestRunEmail);
+       setRunResult(result);
++      if (failedSamples.length > 0) {
++        setRunError(`${failedSamples.length} sample(s) failed to complete. Failed samples are not classified as safe. ${failedSamples[0].error || ""}`);
++      }
+ 
+       if (runEmails.length > 0) {
+         setEmails((currentEmails) => mergeEmails(runEmails, currentEmails));
+-- 
+2.51.1
+

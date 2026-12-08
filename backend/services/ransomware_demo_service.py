@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
+from bson import ObjectId
+
 try:
     from database.connection import get_collection
 except ImportError:
@@ -33,6 +35,23 @@ SCENARIOS = {
         ],
     },
 }
+
+
+def serialize_ransomware_demo_value(value: Any) -> Any:
+    """Return JSON-safe demo data without exposing Mongo's internal _id."""
+    if isinstance(value, ObjectId):
+        return str(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {
+            key: serialize_ransomware_demo_value(item)
+            for key, item in value.items()
+            if key != "_id"
+        }
+    if isinstance(value, (list, tuple)):
+        return [serialize_ransomware_demo_value(item) for item in value]
+    return value
 
 
 class RansomwareDemoService:
@@ -68,6 +87,8 @@ class RansomwareDemoService:
             result["event_id"] = item["event_id"]
             result["scenario_id"] = scenario_id
             result["scenario_version"] = scenario_version
+            if self.response_factory:
+                result["response_recommendations"] = self.response_factory().build_recommendations(result)
             events.append(result)
 
         detection_modes = [
@@ -100,14 +121,14 @@ class RansomwareDemoService:
             "events": events,
         }
         self._collection().insert_one(record)
-        return record
+        return serialize_ransomware_demo_value(record)
 
     def get(self, run_id: str) -> Dict[str, Any]:
         record = self._collection().find_one({"run_id": run_id})
         if not record:
             raise LookupError("Ransomware demo run not found")
-        return record
+        return serialize_ransomware_demo_value(record)
 
     def list_runs(self, limit: int = 50) -> List[Dict[str, Any]]:
         cursor = self._collection().find({}).sort("created_at", -1).limit(limit)
-        return list(cursor)
+        return [serialize_ransomware_demo_value(record) for record in cursor]

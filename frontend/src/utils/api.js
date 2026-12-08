@@ -3,8 +3,8 @@ import phishingData from "../mocks/phishingData.json";
 import emailDetails from "../mocks/emailDetails.json";
 
 // Create an axios instance.
-// Local development is standardized on 8000. Normalize stale 8010 values before
-// the first request so login does not depend on restarting Vite after env edits.
+// Keep the configured backend as the first choice; the fallback URLs are only
+// for local development when the configured backend is unreachable.
 const DEFAULT_API_URL = "http://127.0.0.1:8000/api/v1";
 const normalizeApiUrl = (url) => {
   try {
@@ -95,7 +95,7 @@ api.interceptors.response.use(
 const apiError = (error, fallbackMessage) => {
   if (!error.response) {
     return {
-      message: `Cannot reach backend API at ${activeApiUrl}. Confirm the backend is running on 127.0.0.1:8000.`,
+      message: `Cannot reach backend API at ${activeApiUrl}. Confirm the configured backend is running.`,
     };
   }
   return error.response?.data || { message: fallbackMessage };
@@ -545,6 +545,42 @@ export const stopPhishingGuidedDemo = async (runId) => {
   }
 };
 
+export const startFullDemo = async (requestKey) => {
+  try {
+    const response = await api.post("/threats/full-demo-runs", { request_key: requestKey });
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Full demo could not start" };
+  }
+};
+
+export const fetchCurrentFullDemo = async () => {
+  try {
+    const response = await api.get("/threats/full-demo-runs/current");
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Full demo status unavailable" };
+  }
+};
+
+export const fetchFullDemo = async (runId) => {
+  try {
+    const response = await api.get(`/threats/full-demo-runs/${encodeURIComponent(runId)}`);
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Full demo status unavailable" };
+  }
+};
+
+export const stopFullDemo = async (runId) => {
+  try {
+    const response = await api.post(`/threats/full-demo-runs/${encodeURIComponent(runId)}/stop`);
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || { message: "Full demo could not stop" };
+  }
+};
+
 export const fetchPhishingInvestigation = async (caseId) => {
   try {
     const response = await api.get(`/threats/investigations/${caseId}`);
@@ -963,7 +999,8 @@ export const getTestReport = async (reportId) => {
 
 export const checkBackendHealth = async () => {
   try {
-    const response = await axios.get("http://localhost:8000/health");
+    const healthUrl = activeApiUrl.replace(/\/api\/v1\/?$/, "/health");
+    const response = await axios.get(healthUrl, { timeout: 10000 });
     return { connected: true, ...response.data };
   } catch (error) {
     return { connected: false, error: error.message };

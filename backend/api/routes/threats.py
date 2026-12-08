@@ -146,6 +146,11 @@ class PhishingGuidedDemoStartRequest(BaseModel):
     request_key: str = Field(..., min_length=1, max_length=200)
 
 
+class FullDemoStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_key: str = Field(..., min_length=1, max_length=200)
+
+
 class PhishingRunbookVersionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -168,6 +173,7 @@ try:
         get_phishing_guided_demo_service,
         get_phishing_test_run_service,
     )
+    from services.full_demo_service import FullDemoService
     from services.phishing_repository import get_phishing_repository
     from services.phishing_review_service import get_phishing_review_service
 except ImportError:
@@ -183,6 +189,7 @@ except ImportError:
             get_phishing_guided_demo_service,
             get_phishing_test_run_service,
         )
+        from backend.services.full_demo_service import FullDemoService
         from backend.services.phishing_repository import get_phishing_repository
         from backend.services.phishing_review_service import get_phishing_review_service
     except ImportError:
@@ -198,6 +205,7 @@ except ImportError:
 
         get_phishing_test_run_service = None
         get_phishing_guided_demo_service = None
+        FullDemoService = None
         get_phishing_repository = None
         get_phishing_review_service = None
 
@@ -684,6 +692,66 @@ def _guided_demo_service_or_503():
     if not get_phishing_guided_demo_service:
         raise HTTPException(status_code=503, detail="Guided phishing demo is unavailable")
     return get_phishing_guided_demo_service()
+
+
+_full_demo_service_instance = None
+
+
+def _full_demo_service_or_503():
+    global _full_demo_service_instance
+    if not FullDemoService:
+        raise HTTPException(status_code=503, detail="Full demo is unavailable")
+    if _full_demo_service_instance is None:
+        _full_demo_service_instance = FullDemoService()
+    return _full_demo_service_instance
+
+
+@router.post("/full-demo-runs")
+async def start_full_demo(request: FullDemoStartRequest, current_user: dict = Depends(get_current_user)):
+    """Start one durable parent run across the four inert module fixtures."""
+    try:
+        run, idempotent = _full_demo_service_or_503().start(request.request_key, current_user)
+        return {"success": True, "run": run, "idempotent": idempotent}
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409 if "already active" in str(exc) else 503, detail=str(exc)) from exc
+
+
+@router.get("/full-demo-runs/current")
+async def get_current_full_demo(current_user: dict = Depends(get_current_user)):
+    try:
+        return {"success": True, "run": _full_demo_service_or_503().current(current_user)}
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/full-demo-runs/{run_id}")
+async def get_full_demo(run_id: str, current_user: dict = Depends(get_current_user)):
+    try:
+        return {"success": True, "run": _full_demo_service_or_503().get(run_id, current_user)}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Full demo run not found") from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/full-demo-runs/{run_id}/stop")
+async def stop_full_demo(run_id: str, current_user: dict = Depends(get_current_user)):
+    try:
+        return {"success": True, "run": _full_demo_service_or_503().stop(run_id, current_user)}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Full demo run not found") from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @router.post("/phishing/demo-runs")

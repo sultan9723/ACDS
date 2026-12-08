@@ -1,0 +1,52 @@
+[
+  {
+    "action_id": "RACT-96185E4595",
+    "incident_id": "RAN_AFF5DC4749D5",
+    "action_type": "alert_soc",
+    "label": "Alert SOC",
+    "description": "Record a SOC alert dispatch event for analyst review.",
+    "status": "simulated",
+    "action_status": "simulated",
+    "execution_mode": "simulation",
+    "outcome": "succeeded",
+    "evidence": "Safe-mode response record persisted locally; no external or destructive action was performed.",
+    "severity": "CRITICAL",
+    "safe_mode": true,
+    "requested_by": "soc-console",
+    "timestamp": "2026-11-03T19:22:45.060685+00:00",
+    "processing_time_ms": 0.1,
+    "target": {
+      "source_host": null,
+      "process_name": null,
+      "process_pid": null,
+      "file_path": null,
+      "sha256": null
+    },
+    "timeline_event": "SOC alert event recorded for analyst review."
+  },
+  {
+    "action_id": "RACT-8DE40BDC06",
+    "incident_id": "RAN_1C509F04C529",
+    "action_type": "alert_soc",
+    "label": "Alert SOC",
+    "description": "Record a SOC alert dispatch event for analyst review.",
+    "status": "simulated",
+    "action_status": "simulated",
+    "execution_mode": "simulation",
+    "outcome": "succeeded",
+    "evidence": "Safe-mode response record persisted locally; no external or destructive action was performed.",
+    "severity": "LOW",
+    "safe_mode": true,
+    "requested_by": "soc-console",
+    "timestamp": "2026-11-04T16:29:24.321622+00:00",
+    "processing_time_ms": 0.47,
+    "target": {
+      "source_host": null,
+      "process_name": null,
+      "process_pid": null,
+      "file_path": null,
+      "sha256": null
+    },
+    "timeline_event": "SOC alert event recorded for analyst review."
+  }
+]

@@ -205,6 +205,7 @@ class OrchestratorAgent:
         email_content: str,
         email_id: Optional[str] = None,
         event_callback=None,
+        include_response: bool = True,
     ) -> Dict[str, Any]:
         """
         Process an email through the full detection pipeline.
@@ -296,7 +297,7 @@ class OrchestratorAgent:
             # ===== Stage 3: Response =====
             is_phishing = detection_result.get('is_phishing', False) if detection_result else False
             
-            if is_phishing and self.response_agent:
+            if is_phishing and include_response and self.response_agent:
                 current_stage = "response"
                 response_started = time.time()
                 emit(current_stage, "started", response_started, "Response started")
@@ -319,6 +320,17 @@ class OrchestratorAgent:
                 actions_taken.extend([f"Response: {a}" for a in response_actions])
                 modes = sorted({item.get("execution_mode") for item in response_result.get("action_records", []) if item.get("execution_mode")})
                 emit(current_stage, "completed", response_started, "Response result recorded", ",".join(modes) or None)
+                current_stage = None
+            elif is_phishing and not include_response:
+                result.pipeline_results['response'] = {
+                    "status": "deferred",
+                    "execution_mode": "simulated",
+                    "actions_executed": [],
+                    "message": "Response deferred pending analyst classification and approval.",
+                }
+                actions_taken.append("Response deferred pending analyst decision")
+                emit("response", "deferred", time.time(), "Response deferred pending analyst approval", "simulated")
+                result.lifecycle_state = self.STATE_ANALYZING
                 current_stage = None
             else:
                 if not is_phishing:

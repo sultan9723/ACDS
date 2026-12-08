@@ -75,6 +75,11 @@ const ResponseActionsPanel = ({ threat, embedded = false }) => {
     let cancelled = false;
     if (!threat) return undefined;
 
+    setHistory([]);
+    setReport(null);
+    setError("");
+    setReportError("");
+
     api
       .get("/ransomware/response/history", {
         params: { incident_id: incidentId, limit: 25 },
